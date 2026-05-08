@@ -106,7 +106,7 @@ def _start_reingest(kb_id: str) -> None:
     threading.Thread(target=worker, daemon=True).start()
 
 
-ACCEPT_EXTENSIONS = ".pdf,.docx,.pptx,.txt,.md,.markdown,.png,.jpg,.jpeg,.gif,.bmp,.webp"
+ACCEPT_EXTENSIONS = ".pdf,.docx,.pptx,.txt,.md,.markdown,.png,.jpg,.jpeg,.gif,.bmp,.webp,.svg"
 
 
 def _fmt_relative(iso_ts: str) -> str:
@@ -359,7 +359,7 @@ def _render_files_list(files: List[Dict[str, Any]]) -> html.Div:
     return html.Div(rows, className="kb-files-list")
 
 
-def _detail_pane(kb: Dict[str, Any]) -> html.Div:
+def _detail_pane(kb: Dict[str, Any], banner: Dict | None = None) -> html.Div:
     return html.Div(
         [
             html.Div(
@@ -405,7 +405,7 @@ def _detail_pane(kb: Dict[str, Any]) -> html.Div:
                         html.Div("\u2191", className="kb-upload-icon"),
                         html.Div("Drop files or click to upload",
                                  className="kb-upload-primary"),
-                        html.Div("PDF, DOCX, PPTX, TXT, MD, or images",
+                        html.Div("PDF, DOCX, PPTX, TXT, MD, SVG, or images",
                                  className="kb-upload-secondary"),
                     ],
                     className="kb-upload-inner",
@@ -413,6 +413,13 @@ def _detail_pane(kb: Dict[str, Any]) -> html.Div:
                 className="kb-upload",
             ),
             html.Div(id="kb-upload-status", className="kb-upload-status"),
+            html.Div(
+                banner.get("msg", "") if banner else "",
+                className=("kb-status-ok" if (banner or {}).get("type") == "success"
+                           else "kb-status-err" if (banner or {}).get("type") == "error"
+                           else "kb-status-warn") if banner else "",
+                style={"marginBottom": "6px"} if banner else {"display": "none"},
+            ),
             html.H5("Files", className="kb-files-heading"),
             html.Div(_render_files_list(kb.get("files", []) or []), id="kb-files-list"),
         ],
@@ -467,6 +474,39 @@ def _render_thumbs_cell(ref: Dict[str, Any]) -> Any:
     )
 
 
+def _render_diagram_reference(r: Dict[str, Any]) -> html.Div:
+    """Render a [D#] diagram-highlight reference card."""
+    label = r.get("label", "D?")
+    root_node = r.get("root_node", "")
+    impacted_count = r.get("impacted_count", 0)
+    svg_uri = r.get("svg_data_uri", "")
+    diagram_id = r.get("diagram_id", "")
+
+    header = html.Div(
+        [
+            html.Span(label, className="kb-ref-cell-label"),
+            html.Div([
+                html.Span(f"Impact diagram · {root_node}", className="kb-ref-file"),
+                html.Span(f" · {impacted_count} impacted apps", className="kb-ref-loc"),
+            ], className="kb-ref-cell-title"),
+        ],
+        style={"display": "flex", "alignItems": "center", "gap": "8px", "marginBottom": "6px"},
+    )
+
+    img = html.Img(
+        src=svg_uri,
+        style={
+            "maxWidth": "100%",
+            "border": "1px solid #e2e8f0",
+            "borderRadius": "6px",
+            "display": "block",
+        },
+        title=f"Diagram: {diagram_id}",
+    ) if svg_uri else html.Small("SVG not available", className="text-muted")
+
+    return html.Div([header, img], className="kb-ref-diagram")
+
+
 def _render_references_panel(turn: Dict[str, Any]) -> Any:
     refs = turn.get("references") or []
     if not refs:
@@ -474,6 +514,11 @@ def _render_references_panel(turn: Dict[str, Any]) -> Any:
 
     rows = []
     for r in refs:
+        # Diagram highlight references get their own full-width card
+        if r.get("content_type") == "diagram_highlight":
+            rows.append(_render_diagram_reference(r))
+            continue
+
         loc = _ref_location(r)
         file_label = r.get("file") or "source"
         sim = r.get("similarity")
@@ -718,21 +763,19 @@ def _chat_pane(kb: Dict[str, Any], history: Dict[str, Any] | None,
 
 def _right_pane(view_mode: str, selected,
                 history: Dict[str, Any] | None,
-                scope_value: str | None) -> Any:
+                scope_value: str | None,
+                banner: Dict | None = None) -> Any:
     ids = _as_id_list(selected)
     if not ids or view_mode == "welcome":
         return _welcome_pane()
     kb = _resolve_source_summary(ids)
     if kb is None:
         return _welcome_pane()
-    # Multi-select always goes to chat — no single detail/upload pane makes
-    # sense when multiple sources are active.
     if len(ids) > 1:
         return _chat_pane(kb, history, scope_value)
-    # Domain sources are read-only: never show the detail/upload pane.
     if is_domain_source_id(ids[0]) or view_mode == "chat":
         return _chat_pane(kb, history, scope_value)
-    return _detail_pane(kb)
+    return _detail_pane(kb, banner=banner)
 
 
 layout = html.Div(
@@ -742,6 +785,7 @@ layout = html.Div(
         dcc.Store(id="kb-chat-history", storage_type="session", data={"kb_id": None, "turns": []}),
         dcc.Store(id="kb-chat-scope", storage_type="session", data="__all__"),
         dcc.Store(id="kb-refresh-tick", data=0),
+        dcc.Store(id="kb-upload-banner", storage_type="memory", data=None),
         dcc.Interval(id="kb-reingest-tick", interval=2000, disabled=True),
         dcc.Interval(id="kb-ingest-tick", interval=1500, disabled=True),
         dbc.Modal(
@@ -915,7 +959,8 @@ def _start_ingest(kb_id: str, items: List[Dict[str, str]]) -> bool:
                 results = list(state.get("results") or [])
                 results.append({"filename": fn, "chunks": rec.get("chunks", 0),
                                 "page_summaries": rec.get("page_summaries", 0),
-                                "has_file_summary": rec.get("has_file_summary", False)})
+                                "has_file_summary": rec.get("has_file_summary", False),
+                                "replaced": rec.get("replaced", False)})
                 _set_ingest_state(kb_id, file_done=idx, results=results)
             except Exception as e:
                 logger.exception(f"Upload ingest failed for {fn}: {e}")
@@ -1044,9 +1089,10 @@ def register_callbacks(app: Dash):
         Input("kb-refresh-tick", "data"),
         Input("kb-chat-history", "data"),
         State("kb-chat-scope", "data"),
+        State("kb-upload-banner", "data"),
     )
-    def render_right_pane(view_mode, selected, _tick, history, scope_value):
-        return _right_pane(view_mode or "welcome", selected, history, scope_value)
+    def render_right_pane(view_mode, selected, _tick, history, scope_value, banner):
+        return _right_pane(view_mode or "welcome", selected, history, scope_value, banner=banner)
 
     @app.callback(
         Output("kb-chat-scope", "data"),
@@ -1059,6 +1105,7 @@ def register_callbacks(app: Dash):
     @app.callback(
         Output("kb-upload-status", "children"),
         Output("kb-ingest-tick", "disabled"),
+        Output("kb-upload-banner", "data", allow_duplicate=True),
         Input("kb-upload", "contents"),
         State("kb-upload", "filename"),
         State("kb-selected-id", "data"),
@@ -1067,7 +1114,7 @@ def register_callbacks(app: Dash):
     def handle_upload(contents, filenames, selected):
         ids = _as_id_list(selected)
         if not contents or len(ids) != 1:
-            return dash.no_update, dash.no_update
+            return dash.no_update, dash.no_update, dash.no_update
         kb_id = ids[0]
         contents_list = contents if isinstance(contents, list) else [contents]
         filenames_list = filenames if isinstance(filenames, list) else [filenames]
@@ -1076,30 +1123,45 @@ def register_callbacks(app: Dash):
             for c, fn in zip(contents_list, filenames_list) if c
         ]
         if not items:
-            return dash.no_update, dash.no_update
+            return dash.no_update, dash.no_update, dash.no_update
+
+        # Check for files that already exist in this KB
+        try:
+            existing_names = {f.get("source_file") for f in KBService(kb_id).list_files()}
+            duplicates = [item["filename"] for item in items if item["filename"] in existing_names]
+        except Exception:
+            duplicates = []
+
         started = _start_ingest(kb_id, items)
         if not started:
             return (
                 html.Div("An ingest is already running for this KB — wait for it to finish.",
                          className="kb-status-err"),
                 False,
+                dash.no_update,
             )
-        return (
-            html.Div(
-                [
-                    html.Span(className="kb-spinner", **{"aria-hidden": "true"}),
-                    html.Span(f"Starting ingest of {len(items)} file{'s' if len(items) != 1 else ''}…",
-                              className="kb-ingest-msg"),
-                ],
-                className="kb-ingest-status",
-            ),
-            False,
-        )
+
+        status_children: List[Any] = [
+            html.Span(className="kb-spinner", **{"aria-hidden": "true"}),
+            html.Span(f"Starting ingest of {len(items)} file{'s' if len(items) != 1 else ''}…",
+                      className="kb-ingest-msg"),
+        ]
+        if duplicates:
+            names = ", ".join(duplicates)
+            status_children.append(
+                html.Div(
+                    f"Already present — will be replaced: {names}",
+                    className="kb-status-warn",
+                )
+            )
+        # Clear any previous banner so stale messages don't persist
+        return html.Div(status_children, className="kb-ingest-status"), False, None
 
     @app.callback(
         Output("kb-upload-status", "children", allow_duplicate=True),
         Output("kb-ingest-tick", "disabled", allow_duplicate=True),
         Output("kb-refresh-tick", "data", allow_duplicate=True),
+        Output("kb-upload-banner", "data", allow_duplicate=True),
         Input("kb-ingest-tick", "n_intervals"),
         State("kb-selected-id", "data"),
         State("kb-refresh-tick", "data"),
@@ -1108,12 +1170,12 @@ def register_callbacks(app: Dash):
     def poll_ingest(_n, selected, tick):
         ids = _as_id_list(selected)
         if len(ids) != 1:
-            return dash.no_update, True, dash.no_update
+            return dash.no_update, True, dash.no_update, dash.no_update
         kb_id = ids[0]
         state = _ingest_state(kb_id)
         status = state.get("status")
         if not status or status == "idle":
-            return dash.no_update, True, dash.no_update
+            return dash.no_update, True, dash.no_update, dash.no_update
 
         file_done = int(state.get("file_done") or 0)
         file_total = int(state.get("file_total") or 0)
@@ -1134,28 +1196,28 @@ def register_callbacks(app: Dash):
                 ],
                 className="kb-ingest-status",
             )
-            # Don't bump the refresh tick mid-run: it's an Input to
-            # render_right_pane, which would rebuild the whole pane (and
-            # wipe `kb-upload-status`) on every poll. Files list refreshes
-            # once at the terminal status below.
-            return inner, False, dash.no_update
+            return inner, False, dash.no_update, dash.no_update
 
         # status == "done" (or anything else terminal)
         results = state.get("results") or []
         errors = state.get("errors") or []
-        children: List[Any] = []
-        if results:
-            lines = [
-                f"{r['filename']}: {r['chunks']} chunks"
-                + (f", {r['page_summaries']} summaries" if r.get("page_summaries") else "")
-                + (" + file summary" if r.get("has_file_summary") else "")
-                for r in results
-            ]
-            children.append(html.Div("Indexed: " + "; ".join(lines), className="kb-status-ok"))
+
+        # Build a persistent banner that survives the right-pane rebuild
+        replaced_names = [r["filename"] for r in results if r.get("replaced")]
+        new_names = [r["filename"] for r in results if not r.get("replaced")]
+        banner_parts: List[str] = []
+        if replaced_names:
+            banner_parts.append(f"Re-indexed (replaced existing): {', '.join(replaced_names)}")
+        if new_names:
+            banner_parts.append(f"Indexed: {', '.join(new_names)}")
         if errors:
-            children.append(html.Div("Errors: " + "; ".join(errors), className="kb-status-err"))
+            banner_parts.append(f"Errors: {'; '.join(errors)}")
+        banner_type = "error" if errors and not results else ("info" if replaced_names else "success")
+        banner = {"type": banner_type, "msg": " · ".join(banner_parts)} if banner_parts else None
+
         _set_ingest_state(kb_id, status="idle")
-        return children, True, (tick or 0) + 1
+        # Clear the real-time status area; the banner renders in the rebuilt pane
+        return [], True, (tick or 0) + 1, banner
 
     @app.callback(
         Output("kb-refresh-tick", "data", allow_duplicate=True),

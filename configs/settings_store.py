@@ -109,6 +109,17 @@ _DEFAULTS: Dict[str, Any] = {
     "kb.retrieval.hyde": False,
     "domain.retrieval.hyde": False,
     "generate.kb_context.hyde": False,
+
+    # Diagram Knowledge Base — SVG/image diagram ingestion and impact analysis
+    "diagrams.entity.fuzzy_threshold": 85,    # rapidfuzz WRatio threshold (0–100)
+    "diagrams.entity.llm_resolve": True,       # use LLM to disambiguate low-conf clusters
+    "diagrams.entity.llm_batch_size": 50,      # max cluster size per LLM call
+    "diagrams.impact.max_depth": 0,            # 0 = unlimited BFS depth
+    "diagrams.impact.intent_keywords":         # query keywords that trigger impact routing
+        "impact,regression,regress,dependent,dependency,dependencies,integrate,"
+        "integration,upstream,downstream,affected,change,changing,refactor",
+    "diagrams.vision.model": "gpt-4o",         # model used for PNG/PDF→graph extraction
+    "diagrams.vision.max_nodes": 50,           # cap extracted nodes per image
 }
 
 # Keys whose change forces TestCaseGenerator instances to be rebuilt.

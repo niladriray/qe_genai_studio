@@ -1,7 +1,7 @@
 from dash import Dash, dcc, html, Input, Output, State, ctx
 import toolbox  # Import the toolbox
 from configs import settings_store
-from pages import addcontext, generatetestcase, browseprompt, managedomain, config as config_page, metrics, knowledge_base
+from pages import addcontext, generatetestcase, browseprompt, managedomain, config as config_page, metrics, knowledge_base, diagram_studio
 import dash_bootstrap_components as dbc
 import domains  # noqa: F401  (triggers profile registration)
 from domains.registry import all_profiles
@@ -145,6 +145,8 @@ def display_page(pathname):
         return metrics.layout
     elif pathname == "/knowledge-base":
         return knowledge_base.layout
+    elif pathname == "/diagram-studio":
+        return diagram_studio.layout
     else:
         return _build_home_page()
 
@@ -677,6 +679,7 @@ managedomain.register_callbacks(app)
 config_page.register_callbacks(app)
 metrics.register_callbacks(app)
 knowledge_base.register_callbacks(app)
+diagram_studio.register_callbacks(app)
 
 
 if __name__ == "__main__":

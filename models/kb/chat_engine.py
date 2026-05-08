@@ -466,12 +466,46 @@ class KBChatEngine:
             [_hit_to_reference(h, f"S{i}", "text") for i, h in enumerate(text_hits, start=1)]
             + [_hit_to_reference(h, f"I{i}", "image") for i, h in enumerate(image_hits, start=1)]
         )
+
+        # Impact analysis — append graph traversal result when the question
+        # contains dependency/regression intent keywords and diagram data exists.
+        diagram_refs: List[Dict[str, Any]] = []
+        try:
+            from models.diagrams.impact_analyzer import ImpactAnalyzer, format_impact_answer
+            from models.diagrams.graph_store import get_graph_store
+            analyzer = ImpactAnalyzer()
+            impact = analyzer.analyze(question)
+            if impact is not None:
+                answer_text += format_impact_answer(impact, question)
+                # Build [D#] diagram references for highlighted SVGs
+                from models.diagrams.svg_highlighter import highlight_svg_from_graph
+                impacted_names = [n.name for n in impact.impacted_nodes]
+                for d_idx, diagram_id in enumerate(impact.diagram_ids[:3], start=1):
+                    svg_uri = highlight_svg_from_graph(
+                        diagram_id,
+                        impacted_names,
+                        root_name=impact.root_node,
+                    )
+                    if svg_uri:
+                        diagram_refs.append({
+                            "label": f"D{d_idx}",
+                            "content_type": "diagram_highlight",
+                            "diagram_id": diagram_id,
+                            "svg_data_uri": svg_uri,
+                            "root_node": impact.root_node,
+                            "impacted_count": len(impacted_names),
+                        })
+        except Exception as _impact_exc:
+            logger.debug("Impact analysis skipped: %s", _impact_exc)
+
+        references = references + diagram_refs
+
         latency_ms = int((time.perf_counter() - t0) * 1000)
         logger.info(
             f"KBChat[{self.source.kb_id}] k={k} text_hits={len(text_hits)} "
-            f"image_hits={len(image_hits)} auto_scoped={auto_scoped} "
-            f"scope={effective_scope} summary_intent={is_summary_intent(question)} "
-            f"latency={latency_ms}ms"
+            f"image_hits={len(image_hits)} diagram_refs={len(diagram_refs)} "
+            f"auto_scoped={auto_scoped} scope={effective_scope} "
+            f"summary_intent={is_summary_intent(question)} latency={latency_ms}ms"
         )
         return {
             "answer": answer_text,

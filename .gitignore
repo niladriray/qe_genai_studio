@@ -47,3 +47,6 @@ sample_banking_epics.xlsx
 # Claude Code local scratch
 .claude/
 .playwright-mcp/
+
+# Local demo fixtures — never commit
+demo/

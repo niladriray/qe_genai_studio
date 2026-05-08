@@ -146,6 +146,15 @@ class KBService:
                     ) -> Dict[str, Any]:
         mime = mime or loaders.detect_mime(file_path)
         source = source_filename or Path(file_path).name
+        replaced = False
+        for existing in self.list_files():
+            if existing.get("source_file") == source:
+                try:
+                    self.delete_file(existing["file_id"])
+                    replaced = True
+                except Exception:
+                    pass
+                break
         file_id = file_id or uuid.uuid4().hex
         now = _now()
 
@@ -169,6 +178,7 @@ class KBService:
 
         if persisted_path is not None:
             record["persisted_path"] = str(persisted_path)
+        record["replaced"] = replaced
         return record
 
     def _ingest_image(self, file_path: str, base_meta: Dict[str, Any]) -> Dict[str, Any]:
@@ -220,7 +230,12 @@ class KBService:
                     pass
 
         _pg("loading", 0, 1)
-        pieces = loader(file_path)
+        # Pass the original filename to loaders that need it (e.g. SVG → diagram store)
+        source_fn = base_meta.get("source_file")
+        if mime == "image/svg+xml":
+            pieces = loader(file_path, source_filename=source_fn)
+        else:
+            pieces = loader(file_path)
         file_id = base_meta["file_id"]
         _pg("loaded", len(pieces), len(pieces))
 
@@ -505,6 +520,11 @@ class KBService:
         return list((kb or {}).get("files", []))
 
     def delete_file(self, file_id: str, remove_upload: bool = True) -> bool:
+        # Snapshot the file record before it's removed so SVG can clean up the graph store
+        file_rec = next(
+            (f for f in self.list_files() if f.get("file_id") == file_id), None
+        )
+
         for coll in (self._text_collection, self._image_collection):
             try:
                 coll.delete(where={"file_id": file_id})
@@ -525,6 +545,21 @@ class KBService:
                 except OSError:
                     pass
         kb_registry.remove_file_record(self.kb_id, file_id)
+
+        # Remove from the diagram graph store if this was an SVG
+        if file_rec and file_rec.get("mime_type") == "image/svg+xml":
+            try:
+                from models.diagrams.graph_store import get_graph_store
+                source_file = file_rec.get("source_file") or ""
+                if source_file:
+                    diagram_id = uuid.uuid5(uuid.NAMESPACE_URL, source_file).hex[:12]
+                    get_graph_store().remove_diagram(diagram_id)
+                    logger.info(
+                        f"KB[{self.kb_id}] removed diagram {diagram_id} ({source_file}) from graph store"
+                    )
+            except Exception as e:
+                logger.warning(f"KB[{self.kb_id}] graph store cleanup for {file_id} failed: {e}")
+
         return True
 
     # --- re-ingest ---------------------------------------------------------

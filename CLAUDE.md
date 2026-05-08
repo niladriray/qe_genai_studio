@@ -16,21 +16,29 @@ python main.py           # One-off helper that initializes/cleans the local Chro
 
 ## Architecture
 
-The app is a Dash UI on top of a RAG pipeline that generates software test cases from requirements, backed by a local ChromaDB vector store.
+The app is a Dash UI on top of a RAG pipeline that generates software test cases from requirements, backed by a local ChromaDB vector store. It also includes a Knowledge Base chat system and a Diagram Studio for architecture impact analysis.
 
 **Layered structure** (each layer depends only on the layer below it):
 
-1. **`app.py`** — Dash entry point. Defines header/toolbox/footer shell and a `dcc.Location`-driven router that swaps `page-content` between the three pages. Each page module exposes a `layout` and a `register_callbacks(app)` function that `app.py` calls once at import.
-2. **`pages/`** — UI screens: `addcontext` (upload/seed test cases), `generatetestcase` (RAG-based generation), `browseprompt` (browse stored prompts). `toolbox.py` at the repo root renders the left nav and owns the highlight callback.
-3. **`models/`** — Orchestration layer. `TestCaseGenerator` is the central class: it wires together `VectorDBConnector`, `TextTokenizer`, `StoreEmbeddings`, and `RAG_Text`, runs similarity retrieval, builds the LLM prompt, calls `ChatOpenAI` (gpt-4), formats output (plain/bdd/custom), and stores the generated case back into Chroma. `feedback_loop.py` adjusts stored-document priority based on thumbs-up/down.
-4. **`connectors/`** — External-system adapters extending `BaseConnector`. The important one is `VectorDBConnector`, which wraps `langchain_chroma.Chroma` and switches between `OpenAIEmbeddings` and `HuggingFaceEmbeddings` (sentence-transformers/all-MiniLM-L6-v2) via the `use_gpt_embeddings` flag. `db_connector.py` and `spreadsheet_connector.py` are scaffolds for SQLAlchemy / Excel-CSV ingestion. `gpt_gateway_connector.py` exists for routing through an Azure API gateway (config in `configs/gptapigateway.properties`) but the live code path uses LangChain's `ChatOpenAI` directly.
-5. **`tokenizer/`** — `TextTokenizer` / `ImageTokenizer` extending `BaseTokenizer`. Used by the models layer to chunk input before embedding.
-6. **`configs/config.py`** — Central constants. `Config.USE_CASE_TG_SIMILARITY_CHECK = [0.8, "tech", "fmt", "mne"]` defines the dedup rule used in `TestCaseGenerator.add_test_cases`: a new requirement is treated as a duplicate only when similarity ≥ 0.8 **and** the `tech`, `fmt`, and `mne` metadata fields all match. `META_DATA_TG_FORMAT_TYPE` and `META_DATA_TG_TECHNOLOGY_TYPE` are the allowed metadata enums surfaced in the UI.
-7. **`utilities/customlogger.py`** — Shared `logger` imported across the codebase; logs to `logs/app.log`.
+1. **`app.py`** — Dash entry point. Defines header/toolbox/footer shell and a `dcc.Location`-driven router. Each page module exposes a `layout` and a `register_callbacks(app)` function that `app.py` calls once at import.
+2. **`pages/`** — UI screens: `addcontext`, `generatetestcase`, `browseprompt`, `managedomain`, `knowledge_base` (KB chat + domain stores), `diagram_studio` (draw.io editor + diagram KB), `config`, `metrics`. `toolbox.py` renders the left nav.
+3. **`models/`** — Orchestration layer, split into sub-packages:
+   - `models/kb/` — `KBService` (ingest with dedup + SVG graph cleanup, chat retrieval), `chat_engine.py`, `loaders.py` (pdf/docx/pptx/txt/md/svg), BM25, cross-encoder, parents store, summarizer, CLIP embedder.
+   - `models/diagrams/` — `svg_parser.py` (Gliffy → nodes/edges + colours), `graph_store.py` (NetworkX DiGraph singleton, `chromadb/diagrams/graph.json`), `entity_registry.py` (rapidfuzz canonical-name resolution), `vision_converter.py` (GPT-4V image → graph), `drawio_serializer.py` (graph → mxGraph XML), `impact_analyzer.py` (BFS traversal), `svg_highlighter.py`.
+   - `models/retrieval/` — `HybridRetriever` (BM25 + dense + RRF + rerank + MMR), `hyde.py`.
+   - `models/test_case_generator.py`, `rag_text.py`, `domain_store.py`, etc. — generate path.
+4. **`connectors/`** — `VectorDBConnector` wraps Chroma with OpenAI/HuggingFace embeddings toggle.
+5. **`tokenizer/`** — `TextTokenizer` (RecursiveCharacterTextSplitter, configurable chunk sizes).
+6. **`configs/config.py`** — Static constants. `Config.USE_CASE_TG_SIMILARITY_CHECK = [0.8, "tech", "fmt", "mne"]` drives dedup in `add_test_cases`.
+7. **`utilities/customlogger.py`** — Shared `logger`; logs to `logs/app.log`.
 
-**Data flow (generate path):** `pages/generatetestcase.py` → `TestCaseGenerator.generate_test_case(query, metadata)` → `query_similar` (embeds query, calls `StoreEmbeddings.is_duplicate(..., return_similar=True)`) → builds `context` from retrieved docs (skipped when top similarity < 0.25) → `ChatOpenAI(model="gpt-4")` → format-specific post-processing (`_format_bdd` / `_format_custom`) → `add_test_cases` re-embeds and persists the new case so future generations can retrieve it.
+**Data flow (generate path):** `pages/generatetestcase.py` → `TestCaseGenerator.generate_test_case(query, metadata)` → `query_similar` → builds context → `ChatOpenAI` → format post-processing → `add_test_cases` re-embeds and persists.
 
-**Persistence:** ChromaDB is local on disk under `./data/` (`chroma.sqlite3` plus per-collection HNSW segments). These files are checked in and mutate during normal use — `git status` will show them as modified after running the app. `main.py` deletes the `delme` collection on startup as a sanity helper.
+**Data flow (KB ingest):** drop file → background thread → `KBService.ingest_file()` → dedup check (delete old entry if same filename) → `loaders.load(path, mime)` → chunks → MiniLM embed → Chroma + BM25 + parents JSON + per-page/file LLM summaries → `kb_registry.add_file_record()`. For SVG: also calls `DiagramGraphStore.add_diagram()`.
+
+**Data flow (SVG delete):** `KBService.delete_file()` → Chroma + BM25 + parents + upload file + `kb_registry` → for SVG mime type also calls `DiagramGraphStore.remove_diagram(diagram_id)` to prune orphaned graph nodes/edges.
+
+**Persistence:** `./data/` — legacy generate-path ChromaDB; `chromadb/kb/<id>/` — per-KB stores; `chromadb/diagrams/` — graph.json, entity_registry.json, uploads/. All mutate during use; `main.py` cleans the legacy `delme` collection on startup.
 
 ## Things to know before editing
 
@@ -38,3 +46,6 @@ The app is a Dash UI on top of a RAG pipeline that generates software test cases
 - The `pipelines/` directory exists but is empty — the README mentions `RAGPipeline` but the actual RAG logic lives in `models/rag_text.py` and `models/test_case_generator.py`.
 - `__pycache__/` directories and `.DS_Store` files are committed throughout the tree; avoid adding more and don't get distracted by their churn in `git status`.
 - `app.py` uses Dash's `app.run_server(debug=True)` (deprecated in Dash 3 in favor of `app.run`) — fine on the pinned `dash==2.18.2`.
+- **`DiagramGraphStore` is a module-level singleton** (`models/diagrams/graph_store.get_graph_store()`). All SVG ingestion and KB deletion share one in-memory NetworkX graph, persisted to `chromadb/diagrams/graph.json` after each mutation. Do not instantiate `DiagramGraphStore` directly.
+- **KB duplicate-upload dedup** — `KBService.ingest_file()` calls `list_files()` + `delete_file()` before ingesting when a file with the same `source_file` name already exists. The `delete_file()` path for SVG mime type also calls `remove_diagram()` on the graph store.
+- **draw.io postMessage bridge** — `assets/diagram_studio.js` maintains `window._dsDiagramStudio` with `setPendingXml()` and `setPendingTitle()`. Clientside Dash callbacks write the diagram title then XML to the iframe via this bridge. The iframe fires `event:'save'` (plain Save) and `event:'export'` (Save & Exit); both paths write the returned XML to a hidden textarea that a Python callback polls.

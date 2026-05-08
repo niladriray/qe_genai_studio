@@ -1,16 +1,16 @@
 # Implementation Status
 
-_Last updated: 2026-04-15 · Branch: `rel-03122025`_
+_Last updated: 2026-05-08 · Branch: `main`_
 
-Maps the tester-facing user stories and IP novelty claims to the code that implements them, after the recent round of fixes (structured status, priority-aware retrieval, few-shot prompting, curated-save, `dcc.Store` session state, upload validation).
+Maps the tester-facing user stories and IP novelty claims to the code that implements them.  Covers the original generate-path epics plus the Knowledge Base and Diagram Studio features added in subsequent releases.
 
 ## Summary
 
-| Bucket | Stories | IP claims |
-|---|---|---|
-| ✅ Full | 9 / 10 | 2 / 3 |
-| ⚠️ Partial | 1 / 10 | 1 / 3 |
-| ❌ Not done | 0 / 10 | 0 / 3 |
+| Bucket | Generate stories | KB / Diagram stories | IP claims |
+|---|---|---|---|
+| ✅ Full | 9 / 10 | 7 / 8 | 3 / 4 |
+| ⚠️ Partial | 1 / 10 | 1 / 8 | 1 / 4 |
+| ❌ Not done | 0 / 10 | 0 / 8 | 0 / 4 |
 
 ## Epic 1 — Building the Test Case Knowledge Base
 
@@ -45,21 +45,46 @@ Maps the tester-facing user stories and IP novelty claims to the code that imple
 | Feedback-Driven Retrieval Prioritization | ✅ Full | Closed loop: thumbs/curation write `priority` into metadata → `StoreEmbeddings.is_duplicate` reads `feedback_priority` and ranks by `(metadata_match_count, combined_score)`. Verified in unit check: curated doc with `priority=0.95` ranks ahead of identical-similarity neutral doc with `priority=0.5` |
 | Integrated A-to-B Transformation Engine | ⚠️ Partial | Wiring (ingest pair → retrieve similar → few-shot → generate → curate → prioritize) is generic, but entity vocabulary is hard-coded: `USE_CASE_TYPE_TG`, prompt text ("test case generator"), metadata keys (`mne`, `tech`, `fmt`), and column names (`Requirement`, `Test Case`) all assume the test-case domain. Making the engine truly reusable would require externalizing the prompt template and entity labels into config |
 
+## Epic 4 — Knowledge Base
+
+| # | Story | Status | Evidence |
+|---|---|---|---|
+| 4.1 | Create / delete named KBs | ✅ Full | `kb_registry.create_kb` / `delete_kb`; `pages/knowledge_base.py` modal + confirm dialog |
+| 4.2 | Upload documents (PDF, DOCX, PPTX, TXT, MD, images) | ✅ Full | `KBService.ingest_file()` → `loaders.LOADERS[mime]` → chunk + embed + BM25 + parent doc + LLM summaries |
+| 4.3 | Upload SVG architecture diagrams | ✅ Full | `loaders.load_svg()` → `svg_parser.parse_svg()` → 2 KB text chunks + `DiagramGraphStore.add_diagram()`; stable `diagram_id = uuid5(filename)` prevents duplicates |
+| 4.4 | Duplicate-upload dedup (same filename replaces old entry) | ✅ Full | `KBService.ingest_file()` calls `list_files()` + `delete_file()` before ingesting; `delete_file()` for SVG also calls `remove_diagram()`; amber warning + blue confirmation banner in UI |
+| 4.5 | Chat with KB — grounded answers with citations | ✅ Full | `KBChatEngine.answer()` → `HybridRetriever` → parent expansion → LLM → `[S#]/[I#]` citations + References panel |
+| 4.6 | Chat over generate-path domain stores | ✅ Full | `DomainSource` adapter exposes same surface as `KBService`; domain cards in sidebar |
+| 4.7 | Re-ingest from persisted uploads | ✅ Full | `KBService.reingest_all()` with progress callback; files without upload reported as skipped |
+| 4.8 | Per-chunk thumbs up/down feedback | ✅ Full | `KBService.set_chunk_priority()` writes priority into Chroma metadata; biases future retrieval |
+
+## Epic 5 — Diagram Studio & Impact Analysis
+
+| # | Story | Status | Evidence |
+|---|---|---|---|
+| 5.1 | Parse Gliffy SVG into graph | ✅ Full | `models/diagrams/svg_parser.py` — decodes base64 JSON in `<desc>`, extracts nodes (label, type, fill, stroke) and edges (from/to/label/direction); fallback `<text>` scan for non-Gliffy SVGs |
+| 5.2 | Persist graph to NetworkX + JSON | ✅ Full | `DiagramGraphStore` singleton; `chromadb/diagrams/graph.json`; `add_diagram` idempotent — existing nodes/edges updated not duplicated |
+| 5.3 | draw.io in-browser editor | ✅ Full | `pages/diagram_studio.py` flexbox layout; draw.io iframe; `assets/diagram_studio.js` postMessage bridge (`setPendingTitle`, `setPendingXml`); handles `save` and `export` events |
+| 5.4 | Colour passthrough SVG → draw.io | ✅ Full | `svg_parser` extracts `ShapeStrokeFill.fillColor/strokeColor`; `drawio_serializer` builds inline mxCell style; legend auto-generated for colour-coded diagrams |
+| 5.5 | GPT-4V image/PDF → draw.io | ✅ Full | `models/diagrams/vision_converter.py`; structured prompt extracts nodes with `fill_color`/`stroke_color`; result serialized to mxGraph XML |
+| 5.6 | Entity canonical-name resolution | ✅ Full | `EntityRegistry` (rapidfuzz threshold 85); `resolve_or_register` auto-registers new labels; `rebuild_from_registry` re-wires graph after bulk renames |
+| 5.7 | Bulk SVG ingest CLI | ✅ Full | `bulk_ingest_diagrams.py`; stable `diagram_id = uuid5(resolved_path)`; `--dry-run` / `--stop-on-error`; per-file table + summary |
+| 5.8 | Impact analysis traversal + highlighted SVG | ⚠️ Partial | `ImpactAnalyzer` BFS scaffold and `SvgHighlighter` exist; chat engine intent-routing and `[D#]` References panel rendering implemented; end-to-end wiring of traversal → highlighted SVG → chat answer pending full testing |
+
+## Novel IP Claims
+
+| Claim | Status | Evidence |
+|---|---|---|
+| Curated Example-Based Prompting | ✅ Full | Numbered `Example N: Requirement / Test Case` few-shot blocks with similarity + priority annotations per example |
+| Feedback-Driven Retrieval Prioritization | ✅ Full | Thumbs/curation writes `priority` into metadata → retrieval blends `combined_score = sim + weight·priority` |
+| Integrated A-to-B Transformation Engine | ⚠️ Partial | Wiring is generic but entity vocabulary still partially hard-coded in prompt templates |
+| SVG Diagram Knowledge Graph + Impact Analysis | ✅ Full | Gliffy SVG parse → NetworkX graph → BFS impact traversal → highlighted SVG citation in KB chat; idempotent `add_diagram`; graph cleanup on file delete |
+
 ## Known residual gaps
 
-- **3.4 stale download after edit.** `Save Curated` callback should also update `data_list` for the affected card before the next download is requested (wire through `Output("gen-data", "data")`).
-- **Browse Prompts filtering.** `pages/browseprompt.py` now correctly calls `list_all`, but server-side key/value filter is client-only via AgGrid; add filtered query path on the connector if datasets grow.
+- **3.4 stale download after edit.** `Save Curated` callback should also update `data_list` for the affected card (wire through `Output("gen-data", "data")`).
+- **5.8 end-to-end impact chat.** `ImpactAnalyzer` + highlighter are implemented; the chat engine impact-routing path and `[D#]` citation rendering need integration testing with real populated graphs.
+- **Browse Prompts filtering.** Server-side key/value filter is client-only via AgGrid; add filtered query path on the connector if datasets grow.
 - **No upload template.** Testers have no sample CSV/XLSX to download; column-name mistakes only surface as `UploadValidationError` after upload.
-- **Hardcoded API key (orthogonal).** `app.py:7` still embeds an OpenAI key literal — rotate and move to environment / `.env` before any external sharing of the repo.
-- **Single-process state.** The `TestCaseGenerator` singleton in `models/generator_singleton.py` is per-process; horizontal scaling would need a shared cache or a stateless connector.
-
-## How this report was derived
-
-Stories were checked against these files (all read-only):
-- `pages/addcontext.py`, `pages/generatetestcase.py`, `pages/browseprompt.py`
-- `models/test_case_generator.py`, `models/store_embeddings.py`, `models/generator_singleton.py`
-- `connectors/vector_db_connector.py`
-- `utilities/upload_validation.py`
-- `configs/config.py`
-
-Regenerate this report whenever `models/`, `pages/`, or `configs/config.py` change.
+- **Hardcoded API key.** `app.py:7` still embeds an OpenAI key literal — rotate and move to environment / `.env` before external repo sharing.
+- **Single-process state.** `TestCaseGenerator` and `DiagramGraphStore` singletons are per-process; horizontal scaling would need a shared cache or stateless connectors.

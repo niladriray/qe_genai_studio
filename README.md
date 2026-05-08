@@ -11,11 +11,17 @@ Retrieval-Augmented Generation (RAG) pipeline. It does three things:
    wireframes, and page specs flow into the prompt alongside the few-shot
    examples.
 2. **Knowledge Base chat** — create named knowledge bases from your own files
-   (PDF, DOCX, PPTX, TXT, MD, images) and chat with them. The KB Chat sidebar
-   also exposes the **generate-path domain stores** (Requirements → Test Cases,
-   Epic → User Story, Manual → Automation) as read-only "virtual KBs" so you
-   can interrogate accumulated curated pairs in plain English.
-3. **Unified retrieval pipeline** — both worlds share one engine:
+   (PDF, DOCX, PPTX, TXT, MD, SVG, images) and chat with them. The KB Chat
+   sidebar also exposes the **generate-path domain stores** (Requirements → Test
+   Cases, Epic → User Story, Manual → Automation) as read-only "virtual KBs" so
+   you can interrogate accumulated curated pairs in plain English.
+3. **Diagram Studio + impact analysis** — upload Gliffy SVG architecture
+   diagrams (or PNG/JPG/PDF screenshots converted via GPT-4V), edit them in an
+   embedded draw.io editor, and commit them to a shared **DiagramGraphStore**
+   (NetworkX + JSON). Ask impact questions in KB chat — "OrderService is
+   changing, what regresses?" — to get a BFS-traversed dependency list and a
+   highlighted SVG in the References panel.
+4. **Unified retrieval pipeline** — all three worlds share one engine:
    *(optional HyDE)* → hybrid BM25 + dense with RRF → cross-encoder rerank →
    MMR diversification → priority boost → parent-document expansion (KB only).
    Answers are grounded with inline citations and a collapsible References
@@ -42,6 +48,7 @@ local Ollama model, toggleable at runtime from the Settings page.
 9. [Project structure](#project-structure)
 10. [Development notes](#development-notes)
 11. [Troubleshooting](#troubleshooting)
+12. [Bulk SVG ingest](#bulk-svg-ingest)
 
 ---
 
@@ -175,6 +182,7 @@ The left sidebar exposes every page. Routes are driven by `dcc.Location` in
 | `/browseprompt`       | `pages/browseprompt.py`          | Browse stored prompts / knowledge-base entries accumulated from the generate path.                            |
 | `/managedomain`       | `pages/managedomain.py`          | View / add domain profiles (source → target transformations, allowed formats, metadata enums).                |
 | `/knowledge-base`     | `pages/knowledge_base.py`        | Create user KBs from your own files and chat with them, **plus** chat over generate-path domain stores.       |
+| `/diagram-studio`     | `pages/diagram_studio.py`        | Upload SVG/PNG/PDF/JPG architecture diagrams, edit via draw.io, commit to DiagramGraphStore and KB.           |
 | `/config`             | `pages/config.py`                | Runtime-editable settings: LLM backend, model, API key, retrieval pipeline knobs.                             |
 | `/metrics`            | `pages/metrics.py`               | Performance metrics per generation run — retrieval, prompt build, LLM latency, KB-context cost.               |
 
@@ -218,6 +226,12 @@ engine.
    - **Text**: PDF (`.pdf`), Word (`.docx`), PowerPoint (`.pptx`), plain text
      (`.txt`), Markdown (`.md`).
    - **Images**: `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.webp`.
+   - **SVG diagrams**: `.svg` — Gliffy-exported SVGs are parsed into components
+     and integrations text chunks *and* committed to the shared
+     DiagramGraphStore so they are queryable for impact analysis.
+   Uploading a file whose name already exists in the KB **replaces** the old
+   entry (dedup by filename). A persistent amber-then-blue banner confirms
+   whether the file was newly indexed or replaced.
 4. **Ingestion runs in the background with live progress.** A spinner card
    shows the current stage per file — *Loading*, *Chunking X/Y*, *Summarizing
    page X/Y*, *Building file summary*, *Indexing*. Files list refreshes as
@@ -256,6 +270,48 @@ a card with the total record count.
    by `where={"$and": [{"domain": <profile>}, {"mne": <selected>}]}`.
 4. Toggle off in `/config` via `kb.chat.expose_domain_sources = false` if
    you want a cleaner sidebar.
+
+### Diagram Studio
+
+`/diagram-studio` lets you build a living architecture graph from your system diagrams.
+
+**Uploading and editing:**
+
+1. Click the upload zone or drag-and-drop an SVG, PNG, JPG, or PDF.
+   - **SVG** (Gliffy format): parsed immediately; nodes, edges, and colours
+     extracted from the embedded JSON `<desc>` element.
+   - **PNG / JPG / PDF**: sent to GPT-4V which extracts labelled shapes as
+     nodes and arrows as directed edges, including fill/stroke colours.
+2. The diagram opens in an embedded **draw.io** editor, pre-populated with the
+   parsed graph as colour-coded mxGraph XML. A legend is auto-generated when
+   nodes carry colour information.
+3. Edit node names, fix mis-parsed edges, or adjust layout. Click **Save**
+   (keeps editing) or **Save & Exit** (closes draw.io). The exported XML is
+   captured automatically.
+4. Click **Commit to KB** to resolve entity names, store the graph in
+   `DiagramGraphStore`, and index components/integrations text chunks in the
+   active KB.
+
+**Entity resolution:**
+
+- Node labels are normalised through `EntityRegistry` (rapidfuzz fuzzy-match,
+  threshold 85). Similar labels across diagrams are merged to a single
+  canonical name, so "PaymentSvc" and "Payment Service" resolve to one node.
+- The *Resolve Entities* tab shows unresolved label clusters; you can accept,
+  rename, or split them before committing.
+
+**Impact analysis (in KB chat):**
+
+- After diagrams are committed, ask questions like *"OrderService is being
+  refactored — what else should be regression-tested?"*
+- The chat engine detects impact-intent keywords and routes to `ImpactAnalyzer`
+  alongside the normal RAG path.
+- `ImpactAnalyzer` runs BFS on the `DiagramGraphStore` graph (upstream and
+  downstream, configurable depth) and returns impacted nodes with traversal
+  paths.
+- Diagrams containing both the root node and impacted nodes are highlighted
+  (red fill on affected shapes) and rendered as `[D#]` citations in the
+  References panel.
 
 ### Re-ingest
 
@@ -504,6 +560,7 @@ Layered design — each layer depends only on the ones below.
 │                   ├ browseprompt                          │
 │                   ├ managedomain                          │
 │                   ├ knowledge_base   (chat + domain srcs) │
+│                   ├ diagram_studio  (draw.io + KB commit) │
 │                   ├ config                                │
 │                   └ metrics                               │
 ├───────────────────────────────────────────────────────────┤
@@ -521,17 +578,31 @@ Layered design — each layer depends only on the ones below.
 │                   ├ retrieval/                            │
 │                   │   ├ hybrid_retriever.py  (4-stage pipe)│
 │                   │   └ hyde.py        (Hypothetical Doc) │
-│                   └ kb/               (Knowledge Base)    │
-│                     ├ kb_service.py   (ingest + chat KBs) │
-│                     ├ chat_engine.py  (prompt + parse +   │
-│                     │                  source dispatch)   │
-│                     ├ loaders.py      (pdf/docx/pptx/md)  │
-│                     ├ bm25_index.py   (per-store BM25)    │
-│                     ├ reranker.py     (cross-encoder)     │
-│                     ├ parents_store.py (parent-doc JSON)  │
-│                     ├ summarizer.py   (page/file summary) │
-│                     ├ image_embedder.py (CLIP singleton)  │
-│                     └ retrieval_utils.py (intent/scope)   │
+│                   ├ kb/               (Knowledge Base)    │
+│                   │ ├ kb_service.py  (ingest + dedup +    │
+│                   │ │                 delete + chat KBs)  │
+│                   │ ├ chat_engine.py (prompt + parse +    │
+│                   │ │                 source dispatch)    │
+│                   │ ├ loaders.py     (pdf/docx/pptx/md/   │
+│                   │ │                 svg + image routing)│
+│                   │ ├ bm25_index.py  (per-store BM25)     │
+│                   │ ├ reranker.py    (cross-encoder)      │
+│                   │ ├ parents_store.py (parent-doc JSON)  │
+│                   │ ├ summarizer.py  (page/file summary)  │
+│                   │ ├ image_embedder.py (CLIP singleton)  │
+│                   │ └ retrieval_utils.py (intent/scope)   │
+│                   └ diagrams/         (Diagram pipeline)  │
+│                     ├ svg_parser.py  (Gliffy → nodes/edges│
+│                     │                + colour passthrough)│
+│                     ├ graph_store.py (NetworkX DiGraph +  │
+│                     │                JSON persistence)    │
+│                     ├ entity_registry.py (fuzzy canonical │
+│                     │                name resolution)     │
+│                     ├ vision_converter.py (GPT-4V PNG/PDF │
+│                     │                → nodes/edges)       │
+│                     ├ drawio_serializer.py (→ mxGraph XML)│
+│                     ├ impact_analyzer.py (BFS traversal)  │
+│                     └ svg_highlighter.py (highlight SVG)  │
 ├───────────────────────────────────────────────────────────┤
 │  connectors/      External-system adapters                │
 │                   └ vector_db_connector.py (Chroma)       │
@@ -669,6 +740,9 @@ llm_factory.build_llm().invoke(prompt)
 | `chromadb/kb/<kb-id>/text/parents.json`                | KB ingest                           | Parent-document sidecar keyed by `parent_id`. Lookup-only.                                                     |
 | `chromadb/kb/<kb-id>/image/`                           | KB image ingest                     | CLIP 512-d embeddings in its own Chroma client.                                                                |
 | `chromadb/kb/<kb-id>/uploads/<file_id>.<ext>`          | KB ingest                           | Persistent copy of every uploaded file. Used by *Re-ingest*.                                                   |
+| `chromadb/diagrams/graph.json`                         | `DiagramGraphStore`                 | NetworkX node-link serialization of the global application-dependency graph. Updated on every SVG ingest or delete. |
+| `chromadb/diagrams/entity_registry.json`               | `EntityRegistry`                    | Canonical name → aliases map built by fuzzy clustering and optional LLM resolution.                            |
+| `chromadb/diagrams/uploads/<diagram_id>.svg`           | SVG ingest / Diagram Studio         | Source SVG files keyed by `uuid5(filename).hex[:12]`. Used by SVG highlighting.                                |
 | `configs/settings.json`                                | `/config` page                      | Overrides on top of `settings_store.py` defaults.                                                              |
 | `configs/kb_registry.json`                             | `/knowledge-base` page              | Index of all user-created KBs.                                                                                 |
 | `data/metrics.json`                                    | Generate path                       | Rolling performance metrics consumed by `/metrics`. Now also tracks `kb_context_sec` and `kb_context.hits`.    |
@@ -677,7 +751,15 @@ llm_factory.build_llm().invoke(prompt)
 `chromadb/kb/` is created on first KB ingest. Deleting a KB from the UI
 removes the registry entry and the on-disk directory tree (Chroma + BM25 +
 parents + uploads). Removing a single file from a KB deletes its chunks from
-Chroma + BM25, drops its parent entries, and deletes the persisted upload.
+Chroma + BM25, drops its parent entries, deletes the persisted upload, and —
+for SVG files — calls `DiagramGraphStore.remove_diagram()` to prune orphaned
+nodes and edges from `graph.json`.
+
+**Duplicate-upload dedup.** Re-uploading a file whose name already exists in
+a KB automatically removes the old entry before ingesting the new one. An
+amber warning appears while the ingest runs; a blue confirmation banner
+("Re-indexed (replaced existing): …") appears in the KB detail pane once
+complete.
 
 `data/bm25/` is created automatically on the first generate-path query that
 runs the hybrid pipeline. Safe to delete — it auto-rebuilds from Chroma.
@@ -731,16 +813,26 @@ PNCGenAI/
 │   │   ├── hybrid_retriever.py  4-stage pipeline used by both KB and domains
 │   │   └── hyde.py            HyDE query expansion (Phase 5D)
 │   └── kb/                    Knowledge Base package
-│       ├── kb_service.py      Per-KB ingest + chat retrieval
+│       ├── kb_service.py      Per-KB ingest (dedup, delete→graph cleanup) + chat
 │       ├── chat_engine.py     Source-polymorphic chat (KB or domain)
-│       ├── loaders.py         pdf / docx / pptx / txt / md loaders
+│       ├── loaders.py         pdf/docx/pptx/txt/md/svg loaders + MIME routing
 │       ├── bm25_index.py      BM25Okapi pickle (per KB and per domain)
 │       ├── reranker.py        Cross-encoder singleton
 │       ├── parents_store.py   Parent-document sidecar JSON
 │       ├── summarizer.py      Page + file summarization prompts
 │       ├── image_embedder.py  CLIP ViT-B/32 singleton
 │       └── retrieval_utils.py Summary-intent + file-scope resolver
+│   └── diagrams/              Diagram pipeline
+│       ├── svg_parser.py      Gliffy SVG → {nodes, edges} + colour passthrough
+│       ├── graph_store.py     NetworkX DiGraph singleton + graph.json persistence
+│       ├── entity_registry.py Fuzzy canonical-name registry (rapidfuzz, threshold 85)
+│       ├── vision_converter.py GPT-4V PNG/JPG/PDF → {nodes, edges}
+│       ├── drawio_serializer.py {nodes, edges} → mxGraph XML with colour + legend
+│       ├── entity_resolver.py  Batch LLM entity deduplication across diagrams
+│       ├── impact_analyzer.py  BFS/DFS traversal → ImpactResult
+│       └── svg_highlighter.py  Inject highlight CSS into SVG DOM
 ├── pages/                     (see Feature tour table)
+│   ├── diagram_studio.py      draw.io iframe editor, upload, entity review, KB commit
 ├── tokenizer/
 │   ├── base_tokenizer.py
 │   ├── text_tokenizer.py      RecursiveCharacterTextSplitter (configurable)
@@ -873,6 +965,46 @@ low-similarity, retrieval genuinely didn't find anything. Try:
 `pypdf` returns empty text for image-based PDFs. OCR is not wired. Either
 OCR the PDF externally and upload the text version, or upload pages as
 images (CLIP-indexed, but BM25 won't help).
+
+**SVG upload shows "0 chunks".**
+The SVG file is not a Gliffy export (no `<desc>` element with base64 JSON).
+The fallback `<text>` parser will still attempt to extract labels — check
+the app log for parser output. Generic SVGs with no textual content produce
+0 chunks and are skipped by the KB indexer, though they may still be
+committed to DiagramGraphStore if the parser extracts any nodes.
+
+---
+
+## Bulk SVG ingest
+
+To ingest a folder of existing Gliffy SVG files without going through the UI:
+
+```bash
+python bulk_ingest_diagrams.py /path/to/svg/folder
+```
+
+Options:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--pattern GLOB` | `**/*.svg` | Filename glob to match |
+| `--dry-run` | off | Parse and validate without writing to the graph store |
+| `--stop-on-error` | off (continue) | Halt on first failure |
+
+What each file ingestion does:
+
+1. Parses the Gliffy JSON from the SVG `<desc>` element (falls back to
+   generic `<text>` scan).
+2. Copies the SVG to `chromadb/diagrams/uploads/<diagram_id>.svg` so SVG
+   highlighting can locate it by stable ID.
+3. Calls `DiagramGraphStore.add_diagram()` — idempotent; existing nodes and
+   edges are updated (new `diagram_id` appended), never duplicated.
+
+After bulk ingest, open **Diagram Studio → Resolve Entities** to merge
+inconsistent application names across diagrams before running impact queries.
+
+The script prints a per-file progress table and a final summary showing total
+nodes/edges added and the running graph store totals.
 
 **Port 8050 already in use.**
 Another Dash instance is running. `lsof -i :8050` then kill it. For a

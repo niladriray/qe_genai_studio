@@ -19,6 +19,7 @@ _ICONS = {
     "browse":     "\u2630",
     "domains":    "\u25C7",
     "kb":         "\U0001F4DA",
+    "diagrams":   "\u25F0",
     "config":     "\u2699\uFE0F",
     "metrics":    "\u2248",
 }
@@ -29,6 +30,7 @@ _NAV_ITEMS = [
     {"id": "browseprompt",     "icon": _ICONS["browse"],     "label": "Browse",    "href": "/browseprompt",     "tooltip": "Browse Prompts"},
     {"id": "managedomain",     "icon": _ICONS["domains"],    "label": "Domains",   "href": "/managedomain",     "tooltip": "Manage Domains"},
     {"id": "knowledgebase",    "icon": _ICONS["kb"],         "label": "KB Chat",   "href": "/knowledge-base",   "tooltip": "Knowledge Base Chat"},
+    {"id": "diagramstudio",    "icon": _ICONS["diagrams"],   "label": "Diagrams",  "href": "/diagram-studio",   "tooltip": "Diagram Studio"},
     {"id": "config",           "icon": _ICONS["config"],     "label": "Settings",  "href": "/config",           "tooltip": "App Settings"},
     {"id": "metrics",          "icon": _ICONS["metrics"],    "label": "Metrics",   "href": "/metrics",          "tooltip": "Performance Metrics"},
 ]
