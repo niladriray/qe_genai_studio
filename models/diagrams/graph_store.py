@@ -117,20 +117,30 @@ class DiagramGraphStore:
             diagram_name: human-readable filename for display
         """
         with self._lock:
-            # Map parser node IDs → canonical names for edge resolution
-            id_to_canonical: Dict[str, str] = {}
             added_nodes = 0
             added_edges = 0
-
             node_set: Set[str] = set()
 
+            # Pass 1: build id → canonical map so parent_id references can be resolved
+            id_to_canonical: Dict[str, str] = {}
             for n in nodes:
                 raw_label = (n.get("label") or "").strip()
                 if not raw_label:
                     continue
                 canonical = self._registry.resolve_or_register(raw_label)
-                id_to_canonical[n["id"]] = canonical
+                id_to_canonical[str(n["id"])] = canonical
+
+            # Pass 2: add/update nodes with parent attribute
+            for n in nodes:
+                raw_label = (n.get("label") or "").strip()
+                if not raw_label:
+                    continue
+                canonical = id_to_canonical[str(n["id"])]
                 node_set.add(canonical)
+
+                # Resolve parent_id (if present) to a canonical name
+                raw_parent_id = n.get("parent_id")
+                parent_canonical = id_to_canonical.get(str(raw_parent_id)) if raw_parent_id else None
 
                 if canonical not in self._g:
                     self._g.add_node(
@@ -140,6 +150,7 @@ class DiagramGraphStore:
                         type=n.get("type", "unknown"),
                         diagram_ids=[diagram_id],
                         description="",
+                        parent=parent_canonical,
                     )
                     added_nodes += 1
                 else:
@@ -149,6 +160,9 @@ class DiagramGraphStore:
                     alias_list = attrs.setdefault("aliases", [])
                     if raw_label not in alias_list and raw_label.lower() != canonical.lower():
                         alias_list.append(raw_label)
+                    # Only set parent if not already recorded
+                    if parent_canonical and not attrs.get("parent"):
+                        attrs["parent"] = parent_canonical
 
             for e in edges:
                 src_id = e.get("from_id")
@@ -273,6 +287,13 @@ class DiagramGraphStore:
             for src, _, data in self._g.in_edges(canonical, data=True):
                 results.append({"node": src, "rel": "upstream", **data})
         return results
+
+    def get_children(self, canonical: str) -> List[str]:
+        """Return canonical names of all nodes whose parent is `canonical`."""
+        return [
+            n for n, attrs in self._g.nodes(data=True)
+            if attrs.get("parent") == canonical
+        ]
 
     def get_diagrams_for_nodes(self, node_names: List[str]) -> Set[str]:
         """Return diagram IDs that contain ALL of the given node names."""

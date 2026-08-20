@@ -1,8 +1,8 @@
 """
 Legacy config constants. Values now delegate to `settings_store` so the
 /config page can override them at runtime. Constants that aren't editable
-at runtime (metadata key names, enum lists, embeddings model) remain as
-plain class attributes.
+at runtime (metadata key names, enum lists) remain as plain class
+attributes.
 """
 
 from configs import settings_store
@@ -52,6 +52,13 @@ class _ConfigMeta(type):
     def DEFAULT_DOMAIN(cls) -> str:
         return settings_store.get("defaults.domain")
 
+    @property
+    def HUGGINGFACE_EMBEDDINGS(cls) -> str:
+        """Legacy alias. New code should go through
+        `models.embeddings_factory`, which also handles the OpenAI and
+        Ollama backends."""
+        return settings_store.get("embeddings.huggingface.model")
+
 
 class Config(metaclass=_ConfigMeta):
     USE_CASE_LABEL = "usecase"
@@ -75,5 +82,3 @@ class Config(metaclass=_ConfigMeta):
 
     META_DATA_TG_FORMAT_TYPE = ["plain_text", "bdd", "other", "iqp"]
     META_DATA_TG_TECHNOLOGY_TYPE = ["mf", "api", "ui", "mobile", "data"]
-
-    HUGGINGFACE_EMBEDDINGS = "sentence-transformers/all-MiniLM-L6-v2"

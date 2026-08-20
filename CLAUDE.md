@@ -27,7 +27,7 @@ The app is a Dash UI on top of a RAG pipeline that generates software test cases
    - `models/diagrams/` — `svg_parser.py` (Gliffy → nodes/edges + colours), `graph_store.py` (NetworkX DiGraph singleton, `chromadb/diagrams/graph.json`), `entity_registry.py` (rapidfuzz canonical-name resolution), `vision_converter.py` (GPT-4V image → graph), `drawio_serializer.py` (graph → mxGraph XML), `impact_analyzer.py` (BFS traversal), `svg_highlighter.py`.
    - `models/retrieval/` — `HybridRetriever` (BM25 + dense + RRF + rerank + MMR), `hyde.py`.
    - `models/test_case_generator.py`, `rag_text.py`, `domain_store.py`, etc. — generate path.
-4. **`connectors/`** — `VectorDBConnector` wraps Chroma with OpenAI/HuggingFace embeddings toggle.
+4. **`connectors/`** — `VectorDBConnector` wraps Chroma; embedding backend comes from `models/embeddings_factory.py`.
 5. **`tokenizer/`** — `TextTokenizer` (RecursiveCharacterTextSplitter, configurable chunk sizes).
 6. **`configs/config.py`** — Static constants. `Config.USE_CASE_TG_SIMILARITY_CHECK = [0.8, "tech", "fmt", "mne"]` drives dedup in `add_test_cases`.
 7. **`utilities/customlogger.py`** — Shared `logger`; logs to `logs/app.log`.
@@ -42,7 +42,9 @@ The app is a Dash UI on top of a RAG pipeline that generates software test cases
 
 ## Things to know before editing
 
-- **Hardcoded OpenAI API key in `app.py:7`** — `os.environ["OPENAI_API_KEY"] = "sk-proj-…"` is committed to the repo. Treat this key as compromised; do not echo it back in commits or PRs and prefer reading it from the environment / `.env` (python-dotenv is already a dependency).
+- **No-HuggingFace deployments** — three components pull local HF models: text embeddings, the cross-encoder reranker, and CLIP image embeddings. All three are runtime-configurable via `models/embeddings_factory.py` (settings keys `embeddings.backend`, `rerank.backend`, `embeddings.image.enabled`), editable on the /config page. `DISABLE_HUGGINGFACE=1` flips all three defaults to a HF-free combination (OpenAI embeddings, no rerank, no CLIP). Every `langchain_huggingface` / `sentence_transformers` import is lazy, so the app boots with those packages absent. Never import `HuggingFaceEmbeddings` at module scope — go through the factory.
+- **Embedding vectors are not portable across backends** (MiniLM 384-d, `text-embedding-3-small` 1536-d, `nomic-embed-text` 768-d). `KBService` records the backend signature in `chromadb/kb/<id>/embedding_signature.json` and logs a loud warning on mismatch; switching backends requires re-ingesting every KB and rebuilding `./data/`.
+- **The OpenAI API key lives in `configs/settings.json`, which is gitignored and has never been committed** (verified against every object in the repo database, including unreachable ones). `app.py` calls `settings_store.bootstrap_env()`, which prefers a shell-exported `OPENAI_API_KEY` and falls back to the stored value. Never `git add -f` that file, never paste a key into a tracked file, and don't echo key values into commits, PRs, or logs.
 - The `pipelines/` directory exists but is empty — the README mentions `RAGPipeline` but the actual RAG logic lives in `models/rag_text.py` and `models/test_case_generator.py`.
 - `__pycache__/` directories and `.DS_Store` files are committed throughout the tree; avoid adding more and don't get distracted by their churn in `git status`.
 - `app.py` uses Dash's `app.run_server(debug=True)` (deprecated in Dash 3 in favor of `app.run`) — fine on the pinned `dash==2.18.2`.

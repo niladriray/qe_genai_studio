@@ -25,6 +25,20 @@ _lock = threading.Lock()
 _cache: Optional[Dict[str, Any]] = None
 
 
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+# Master switch for deployments with no access to huggingface.co. When set,
+# the shipped defaults for all three local-model components (text embeddings,
+# cross-encoder reranker, CLIP image embeddings) flip to a HuggingFace-free
+# combination. Individual keys below still win if stored in settings.json.
+_NO_HF = _env_flag("DISABLE_HUGGINGFACE")
+
+
 # Defaults mirror the pre-existing Config constants and env-var-driven
 # behaviour so the app boots identically to before on a machine with no
 # settings.json yet.
@@ -35,6 +49,29 @@ _DEFAULTS: Dict[str, Any] = {
     "llm.ollama.model": os.environ.get("OLLAMA_MODEL", "llama3"),
     "llm.ollama.base_url": os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434"),
     "llm.ollama.think": False,
+
+    # Embeddings backend. Vectors are NOT portable across backends
+    # (MiniLM 384-d / text-embedding-3-small 1536-d / nomic-embed-text 768-d),
+    # so changing these requires re-ingesting every store.
+    "embeddings.backend": os.environ.get(
+        "EMBEDDINGS_BACKEND", "openai" if _NO_HF else "huggingface").lower(),
+    "embeddings.huggingface.model": os.environ.get(
+        "HF_EMBEDDINGS_MODEL", "sentence-transformers/all-MiniLM-L6-v2"),
+    "embeddings.openai.model": os.environ.get(
+        "OPENAI_EMBEDDINGS_MODEL", "text-embedding-3-small"),
+    "embeddings.ollama.model": os.environ.get(
+        "OLLAMA_EMBEDDINGS_MODEL", "nomic-embed-text"),
+    "embeddings.ollama.base_url": os.environ.get(
+        "OLLAMA_BASE_URL", "http://localhost:11434"),
+
+    # CLIP image embeddings (local sentence-transformers model). Off means
+    # images are stored as filename-only text records, not vectors.
+    "embeddings.image.enabled": not _NO_HF,
+    "embeddings.image.model": "sentence-transformers/clip-ViT-B-32",
+
+    # Cross-encoder reranker backend: "cross-encoder" (local HuggingFace
+    # model) or "none" (skip stage 2 of retrieval entirely).
+    "rerank.backend": "none" if _NO_HF else "cross-encoder",
 
     "retrieval.default_similarity_threshold": 0.8,
     "retrieval.default_k": 5,
@@ -119,7 +156,9 @@ _DEFAULTS: Dict[str, Any] = {
         "impact,regression,regress,dependent,dependency,dependencies,integrate,"
         "integration,upstream,downstream,affected,change,changing,refactor",
     "diagrams.vision.model": "gpt-4o",         # model used for PNG/PDF→graph extraction
-    "diagrams.vision.max_nodes": 50,           # cap extracted nodes per image
+    "diagrams.vision.max_nodes": 200,          # cap extracted nodes per image
+    "diagrams.vision.tile_threshold": 1500,    # px; image side > this triggers tiling
+    "diagrams.vision.tile_overlap": 0.15,      # overlap ratio between adjacent tiles
 }
 
 # Keys whose change forces TestCaseGenerator instances to be rebuilt.
@@ -130,7 +169,12 @@ _LLM_KEYS = frozenset(k for k in _DEFAULTS if k.startswith("llm."))
 _GENERATOR_INVALIDATING_KEYS = _LLM_KEYS | frozenset(
     k for k in _DEFAULTS
     if k.startswith("domain.retrieval.") or k.startswith("generate.kb_context.")
+    or k.startswith("embeddings.")
 )
+
+# Changing any of these drops the cached embedder instances so the next
+# embed call rebuilds against the new backend/model.
+_EMBEDDING_KEYS = frozenset(k for k in _DEFAULTS if k.startswith("embeddings."))
 
 
 def _load_file() -> Dict[str, Any]:
@@ -180,6 +224,14 @@ def _invalidate_generators() -> None:
     invalidate_all()
 
 
+def _invalidate_embedders() -> None:
+    try:
+        from models import embeddings_factory
+    except Exception:
+        return
+    embeddings_factory.invalidate()
+
+
 def save(updates: Dict[str, Any]) -> Dict[str, Any]:
     """Merge `updates` into stored settings and persist. Returns merged state.
 
@@ -191,10 +243,13 @@ def save(updates: Dict[str, Any]) -> Dict[str, Any]:
     with _lock:
         stored = _load_file()
         generators_need_invalidation = False
+        embedders_need_invalidation = False
         for k, v in updates.items():
             prev = stored.get(k, _DEFAULTS.get(k))
             if prev != v and k in _GENERATOR_INVALIDATING_KEYS:
                 generators_need_invalidation = True
+            if prev != v and k in _EMBEDDING_KEYS:
+                embedders_need_invalidation = True
             stored[k] = v
         _SETTINGS_FILE.write_text(json.dumps(stored, indent=2, sort_keys=True))
         _cache = {**_DEFAULTS, **stored}
@@ -205,6 +260,8 @@ def save(updates: Dict[str, Any]) -> Dict[str, Any]:
     if api_key:
         os.environ["OPENAI_API_KEY"] = api_key
 
+    if embedders_need_invalidation:
+        _invalidate_embedders()
     if generators_need_invalidation:
         _invalidate_generators()
 
@@ -226,6 +283,7 @@ def reset(keys: Optional[Iterable[str]] = None) -> Dict[str, Any]:
             _SETTINGS_FILE.write_text(json.dumps(stored, indent=2, sort_keys=True))
         _cache = {**_DEFAULTS, **stored}
 
+    _invalidate_embedders()
     _invalidate_generators()
     return dict(_cache)
 

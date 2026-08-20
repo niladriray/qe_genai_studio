@@ -111,7 +111,7 @@ layout = html.Div(
         dcc.Textarea(id="ds-drawio-output", value="", style={"display": "none"}),
 
         # Conversion polling interval
-        dcc.Interval(id="ds-conv-interval", interval=1500, n_intervals=0, disabled=True),
+        dcc.Interval(id="ds-conv-interval", interval=800, n_intervals=0, disabled=True),
 
         # ---- Flex layout: narrow sidebar | wide editor ----------------------
         html.Div(
@@ -400,11 +400,20 @@ def register_callbacks(app):
         elif ext in (".png", ".jpg", ".jpeg", ".pdf"):
             # Vision conversion is slow — kick off in background, poll via interval
             def _run_conversion(fid: str, path: Path, fname: str, ttl: str) -> None:
+                import time
                 from models.diagrams.vision_converter import convert_image_to_graph
                 try:
+                    start = time.time()
                     with _CONV_LOCK:
-                        _CONV_STATE[fid] = {"status": "running", "name": fname}
-                    result = convert_image_to_graph(path)
+                        _CONV_STATE[fid] = {"status": "running", "name": fname, "step": "Starting…", "pct": 0, "elapsed": 0}
+
+                    def _progress_cb(step: str, pct: int) -> None:
+                        with _CONV_LOCK:
+                            _CONV_STATE[fid]["step"] = step
+                            _CONV_STATE[fid]["pct"] = pct
+                            _CONV_STATE[fid]["elapsed"] = int(time.time() - start)
+
+                    result = convert_image_to_graph(path, progress_callback=_progress_cb)
                     if result.get("error"):
                         raise RuntimeError(result["error"])
                     xml = graph_to_drawio_xml(result["nodes"], result["edges"])
@@ -459,7 +468,29 @@ def register_callbacks(app):
             state = _CONV_STATE.get(fid) or {}
 
         if state.get("status") == "running":
-            return dash.no_update, dash.no_update, f"Converting {diagram_data.get('name')}…", dash.no_update, True, False
+            pct = state.get("pct", 0)
+            step = state.get("step", "Converting…")
+            elapsed = state.get("elapsed", 0)
+            elapsed_str = f"{elapsed}s" if elapsed < 60 else f"{elapsed // 60}m {elapsed % 60}s"
+            progress_ui = html.Div([
+                dbc.Progress(
+                    value=pct,
+                    max=100,
+                    striped=True,
+                    animated=True,
+                    color="info",
+                    style={"height": "8px"},
+                    className="mb-1",
+                ),
+                html.Div(
+                    [
+                        html.Span(step, className="text-muted", style={"fontSize": "0.7rem"}),
+                        html.Span(f" · {elapsed_str}", className="text-muted", style={"fontSize": "0.7rem"}),
+                    ],
+                    className="d-flex justify-content-between",
+                ),
+            ])
+            return dash.no_update, dash.no_update, progress_ui, dash.no_update, True, False
 
         if state.get("status") == "done":
             updated = {**diagram_data, "pending": False, "graph": state.get("graph")}

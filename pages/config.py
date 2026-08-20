@@ -152,6 +152,115 @@ def _build_layout():
             dbc.Card(
                 dbc.CardBody(
                     [
+                        html.H5("Embeddings & Local Models", className="mb-3"),
+                        html.P(
+                            [
+                                "Three components normally download models from "
+                                "huggingface.co: text embeddings, the cross-encoder "
+                                "reranker, and CLIP image embeddings. Each can be "
+                                "switched to a hosted/self-hosted alternative or turned "
+                                "off here. Set ",
+                                html.Code("DISABLE_HUGGINGFACE=1"),
+                                " in the environment to ship these defaults HuggingFace-free.",
+                            ],
+                            className="text-muted small mb-3",
+                        ),
+                        dbc.Alert(
+                            [
+                                html.Strong("Changing the text embeddings backend "
+                                            "invalidates every stored vector."),
+                                " MiniLM is 384-d, text-embedding-3-small is 1536-d, "
+                                "nomic-embed-text is 768-d. Existing Knowledge Bases and "
+                                "the ./data/ domain store must be re-ingested after a "
+                                "switch, or retrieval will fail with a dimension error.",
+                            ],
+                            color="warning",
+                            className="small py-2",
+                        ),
+                        _field(
+                            "Text embeddings",
+                            dbc.Select(
+                                id="cfg-emb-backend",
+                                options=[
+                                    {"label": "HuggingFace (local MiniLM)", "value": "huggingface"},
+                                    {"label": "OpenAI (hosted)", "value": "openai"},
+                                    {"label": "Ollama (self-hosted)", "value": "ollama"},
+                                ],
+                                value=s.get("embeddings.backend", "huggingface"),
+                            ),
+                            help_text="Which model embeds chunks and queries for every vector store in the app.",
+                        ),
+                        html.Div(
+                            id="cfg-emb-hf-card",
+                            children=[
+                                _field("HuggingFace model",
+                                       _text("cfg-emb-hf-model",
+                                             value=s.get("embeddings.huggingface.model",
+                                                         "sentence-transformers/all-MiniLM-L6-v2")),
+                                       help_text=("Hub id, or an absolute path to a locally-downloaded "
+                                                  "snapshot for air-gapped installs.")),
+                            ],
+                        ),
+                        html.Div(
+                            id="cfg-emb-openai-card",
+                            children=[
+                                _field("OpenAI embeddings model",
+                                       _text("cfg-emb-openai-model",
+                                             value=s.get("embeddings.openai.model",
+                                                         "text-embedding-3-small")),
+                                       help_text=("e.g. text-embedding-3-small (1536-d, cheapest) or "
+                                                  "text-embedding-3-large (3072-d). Uses the API key above.")),
+                            ],
+                        ),
+                        html.Div(
+                            id="cfg-emb-ollama-card",
+                            children=[
+                                _field("Ollama embeddings model",
+                                       _text("cfg-emb-ollama-model",
+                                             value=s.get("embeddings.ollama.model", "nomic-embed-text")),
+                                       help_text="e.g. nomic-embed-text (768-d), mxbai-embed-large (1024-d)."),
+                                _field("Ollama embeddings base URL",
+                                       _text("cfg-emb-ollama-url",
+                                             value=s.get("embeddings.ollama.base_url",
+                                                         "http://localhost:11434")),
+                                       help_text="Usually the same server as the chat model above."),
+                            ],
+                        ),
+                        html.Hr(),
+                        _field(
+                            "Cross-encoder reranker",
+                            dbc.Select(
+                                id="cfg-rerank-backend",
+                                options=[
+                                    {"label": "HuggingFace cross-encoder (local)", "value": "cross-encoder"},
+                                    {"label": "Disabled — no reranking", "value": "none"},
+                                ],
+                                value=s.get("rerank.backend", "cross-encoder"),
+                            ),
+                            help_text=("Global kill switch for stage 2 of retrieval. Disabled means "
+                                       "results stop at the RRF-fused pool — lower precision, but no "
+                                       "local model needed. The per-pipeline rerank toggles below "
+                                       "can only narrow this, never re-enable it."),
+                        ),
+                        _field(
+                            "CLIP image embeddings",
+                            _switch("cfg-emb-image", s.get("embeddings.image.enabled", True)),
+                            help_text=("Off = uploaded images are indexed by filename/caption text only, "
+                                       "not by visual similarity. Avoids the local CLIP download."),
+                        ),
+                        _field("CLIP model",
+                               _text("cfg-emb-image-model",
+                                     value=s.get("embeddings.image.model",
+                                                 "sentence-transformers/clip-ViT-B-32")),
+                               help_text="Only used when CLIP image embeddings are on."),
+                    ]
+                ),
+                className="mb-3",
+            ),
+
+            dbc.Card(
+                dbc.CardBody(
+                    [
                         html.H5("Retrieval Tuning", className="mb-3"),
                         _field("Default similarity threshold",
                                dbc.Input(id="cfg-ret-threshold", type="number", min=0, max=1, step=0.01,
@@ -246,7 +355,8 @@ def _build_layout():
                                _text("cfg-kb-rerank-model",
                                      value=s.get("kb.retrieval.rerank_model",
                                                  "cross-encoder/ms-marco-MiniLM-L-6-v2")),
-                               help_text="HuggingFace cross-encoder id. Change only if you've pulled a different model."),
+                               help_text=("HuggingFace cross-encoder id. Ignored when the reranker "
+                                          "backend is disabled above.")),
                         _field("MMR diversification",
                                _switch("cfg-kb-mmr", s.get("kb.retrieval.mmr", True)),
                                help_text="Balance relevance with diversity in the final top-k."),
@@ -424,7 +534,6 @@ def _build_layout():
                         ),
                         html.Ul(
                             [
-                                html.Li("Embeddings model — switching OpenAI ↔ HuggingFace requires rebuilding the entire vector store."),
                                 html.Li("Metadata key names (mne / fmt / tech / priority / comp) — changing them orphans existing records."),
                                 html.Li("Format / technology enums — edit per-domain on the Manage Domains page."),
                             ],
@@ -475,6 +584,21 @@ def register_callbacks(app: Dash):
         return show, hide
 
     @app.callback(
+        [Output("cfg-emb-hf-card", "style"),
+         Output("cfg-emb-openai-card", "style"),
+         Output("cfg-emb-ollama-card", "style")],
+        Input("cfg-emb-backend", "value"),
+    )
+    def toggle_embedding_cards(backend):
+        hide = {"display": "none"}
+        show = {"display": "block"}
+        return (
+            show if backend == "huggingface" else hide,
+            show if backend == "openai" else hide,
+            show if backend == "ollama" else hide,
+        )
+
+    @app.callback(
         Output("cfg-reset-confirm", "displayed"),
         Input("cfg-reset-btn", "n_clicks"),
         prevent_initial_call=True,
@@ -500,6 +624,15 @@ def register_callbacks(app: Dash):
          State("cfg-ollama-model", "value"),
          State("cfg-ollama-url", "value"),
          State("cfg-ollama-think", "value"),
+         # Embeddings & local models
+         State("cfg-emb-backend", "value"),
+         State("cfg-emb-hf-model", "value"),
+         State("cfg-emb-openai-model", "value"),
+         State("cfg-emb-ollama-model", "value"),
+         State("cfg-emb-ollama-url", "value"),
+         State("cfg-rerank-backend", "value"),
+         State("cfg-emb-image", "value"),
+         State("cfg-emb-image-model", "value"),
          State("cfg-ret-threshold", "value"),
          State("cfg-ret-k", "value"),
          State("cfg-ret-mincontext", "value"),
@@ -552,6 +685,8 @@ def register_callbacks(app: Dash):
         prevent_initial_call=True,
     )
     def save_settings(_, backend, openai_model, openai_key, ollama_model, ollama_url, ollama_think,
+                      emb_backend, emb_hf_model, emb_openai_model, emb_ollama_model,
+                      emb_ollama_url, rerank_backend, emb_image, emb_image_model,
                       ret_threshold, ret_k, ret_mincontext,
                       prio_default, prio_up, prio_down, prio_curated, prio_weight,
                       default_domain,
@@ -639,6 +774,23 @@ def register_callbacks(app: Dash):
         if not (kb_rerank_model or "").strip():
             errors.append("Rerank model id must not be empty.")
 
+        emb_backend = (emb_backend or "huggingface").lower()
+        _emb_model_fields = {
+            "huggingface": (emb_hf_model, "HuggingFace embeddings model"),
+            "openai": (emb_openai_model, "OpenAI embeddings model"),
+            "ollama": (emb_ollama_model, "Ollama embeddings model"),
+        }
+        if emb_backend not in _emb_model_fields:
+            errors.append(f"Unknown embeddings backend: {emb_backend}.")
+        else:
+            _val, _label = _emb_model_fields[emb_backend]
+            if not (_val or "").strip():
+                errors.append(f"{_label} is required when the embeddings backend is {emb_backend}.")
+        if emb_backend == "ollama" and not (emb_ollama_url or "").strip():
+            errors.append("Ollama embeddings base URL is required when the embeddings backend is ollama.")
+        if emb_image and not (emb_image_model or "").strip():
+            errors.append("CLIP model id must not be empty while image embeddings are on.")
+
         if errors:
             return dbc.Alert([html.Strong("Cannot save:"),
                               html.Ul([html.Li(e) for e in errors])], color="danger")
@@ -649,6 +801,17 @@ def register_callbacks(app: Dash):
             "llm.ollama.model": (ollama_model or "").strip(),
             "llm.ollama.base_url": (ollama_url or "").strip(),
             "llm.ollama.think": bool(ollama_think),
+
+            # Embeddings & local models
+            "embeddings.backend": emb_backend,
+            "embeddings.huggingface.model": (emb_hf_model or "").strip(),
+            "embeddings.openai.model": (emb_openai_model or "").strip(),
+            "embeddings.ollama.model": (emb_ollama_model or "").strip(),
+            "embeddings.ollama.base_url": (emb_ollama_url or "").strip(),
+            "embeddings.image.enabled": bool(emb_image),
+            "embeddings.image.model": (emb_image_model or "").strip(),
+            "rerank.backend": (rerank_backend or "cross-encoder").lower(),
+
             "retrieval.default_similarity_threshold": ret_threshold,
             "retrieval.default_k": ret_k_i,
             "retrieval.min_context_similarity": ret_mincontext,
@@ -712,11 +875,25 @@ def register_callbacks(app: Dash):
         if submitted_key and submitted_key != _MASK_PLACEHOLDER:
             updates["llm.openai.api_key"] = submitted_key.strip()
 
+        def _emb_signature(backend: str) -> str:
+            backend = (backend or "huggingface").lower()
+            return f"{backend}:{settings_store.get(f'embeddings.{backend}.model')}"
+
+        prev_emb_signature = _emb_signature(settings_store.get("embeddings.backend"))
         settings_store.save(updates)
-        return dbc.Alert(
-            [html.Strong("Settings saved."),
-             " LLM, retrieval, and KB-augmentation changes take effect on the "
-             "next request. Chunking / summarization changes require a re-ingest "
-             "to apply to existing KBs."],
-            color="success",
-        )
+        new_emb_signature = _emb_signature(emb_backend)
+
+        msg = [html.Strong("Settings saved."),
+               " LLM, retrieval, and KB-augmentation changes take effect on the "
+               "next request. Chunking / summarization changes require a re-ingest "
+               "to apply to existing KBs."]
+        if prev_emb_signature != new_emb_signature:
+            return dbc.Alert(
+                msg + [html.Br(), html.Br(),
+                       html.Strong("Embeddings backend changed."),
+                       " Existing vectors were built with a different model and are "
+                       "no longer comparable — re-ingest every Knowledge Base and "
+                       "rebuild ./data/ before using retrieval again."],
+                color="warning",
+            )
+        return dbc.Alert(msg, color="success")

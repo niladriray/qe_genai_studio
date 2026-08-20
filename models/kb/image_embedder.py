@@ -2,6 +2,13 @@
 
 Text and image embeddings live in the same 512-d space so a natural-language
 query can retrieve a relevant image.
+
+The model is a local HuggingFace download. On deployments with no access to
+huggingface.co, switch ``embeddings.image.enabled`` off (Settings →
+Embeddings & Local Models); KB ingestion then stores images as
+filename/caption text records instead of CLIP vectors. Callers should build
+this through ``embeddings_factory.build_image_embedder()``, which returns
+``None`` when the feature is off.
 """
 
 from __future__ import annotations
@@ -15,15 +22,28 @@ _model_lock = threading.Lock()
 _model = None
 
 
+_loaded_name = None
+
+
 def _get_model(model_name: str = "sentence-transformers/clip-ViT-B-32"):
-    global _model
-    if _model is None:
-        with _model_lock:
-            if _model is None:
-                from sentence_transformers import SentenceTransformer
-                logger.info(f"Loading CLIP model: {model_name}")
-                _model = SentenceTransformer(model_name)
+    global _model, _loaded_name
+    if _model is not None and _loaded_name == model_name:
+        return _model
+    with _model_lock:
+        if _model is None or _loaded_name != model_name:
+            from sentence_transformers import SentenceTransformer
+            logger.info(f"Loading CLIP model: {model_name}")
+            _model = SentenceTransformer(model_name)
+            _loaded_name = model_name
     return _model
+
+
+def invalidate() -> None:
+    """Drop the cached model so the next call reloads from settings."""
+    global _model, _loaded_name
+    with _model_lock:
+        _model = None
+        _loaded_name = None
 
 
 class CLIPImageEmbedder:

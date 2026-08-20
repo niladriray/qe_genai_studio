@@ -44,6 +44,9 @@ tests/data/
 # Sample data that may contain real content
 sample_banking_epics.xlsx
 
+# Office lock/temp files (created while a .pptx or .xlsx is open)
+~$*
+
 # Claude Code local scratch
 .claude/
 .playwright-mcp/

@@ -11,12 +11,15 @@ _lock = Lock()
 
 def get_generator(
     vector_db_path: str = "./data/",
-    use_gpt_embeddings: bool = False,
+    use_gpt_embeddings: Optional[bool] = None,
     profile_name: Optional[str] = None,
 ) -> TestCaseGenerator:
     """
     Return a process-wide TestCaseGenerator instance keyed by domain profile.
-    Avoids re-loading the HuggingFace embedding model on every Dash callback.
+    Avoids rebuilding the retrieval stack on every Dash callback.
+
+    ``use_gpt_embeddings=None`` follows the runtime `embeddings.backend`
+    setting; pass True/False only to force a backend for a one-off caller.
     """
     profile = get_profile(profile_name) if profile_name else default_profile()
     key = profile.name
@@ -33,8 +36,9 @@ def get_generator(
 
 def invalidate_all() -> None:
     """Drop every cached generator so the next call rebuilds with the
-    current settings (LLM backend, model, API key). Called after
-    settings_store.save() when an `llm.*` key changed."""
+    current settings (LLM backend, model, API key, embeddings backend).
+    Called after settings_store.save() when an `llm.*` or `embeddings.*`
+    key changed."""
     with _lock:
         for gen in list(_generators.values()):
             try:

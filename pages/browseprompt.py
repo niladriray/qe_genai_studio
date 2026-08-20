@@ -18,7 +18,7 @@ current_page = 1
 total_pages = 0
 
 # Initialize VectorDBConnector
-vector_db_connector = VectorDBConnector(db_path="./data/", use_gpt_embeddings=False)
+vector_db_connector = VectorDBConnector(db_path="./data/")
 vector_db_connector.connect()
 
 # Layout for the data grid page

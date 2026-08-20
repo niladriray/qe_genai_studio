@@ -117,14 +117,15 @@ class TestCaseGenerator:
     Handles querying similar test cases and generating new test cases using RAG architecture and LangChain pipeline.
     """
 
-    def __init__(self, vector_db_path="vector_db", chunk_size=500, chunk_overlap=50, use_gpt_embeddings=True, profile=None):
+    def __init__(self, vector_db_path="vector_db", chunk_size=500, chunk_overlap=50, use_gpt_embeddings=None, profile=None):
         self.profile = profile if profile is not None else default_profile()
         """
         Initialize the TestCaseGenerator class.
         :param vector_db_path: Path to the vector database.
         :param chunk_size: Maximum size of text chunks.
         :param chunk_overlap: Overlap between consecutive text chunks.
-        :param use_gpt_embeddings: Whether to use GPT embeddings or local embeddings.
+        :param use_gpt_embeddings: Legacy embedding-backend override. None (default)
+            follows the runtime `embeddings.backend` setting.
         """
         # Initialize and connect VectorDBConnector
         self.vector_db_connector = VectorDBConnector(db_path=vector_db_path, use_gpt_embeddings=use_gpt_embeddings)
