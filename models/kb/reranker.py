@@ -8,6 +8,11 @@ query pays the one-time load cost and subsequent KB requests reuse it.
 Default model: ``cross-encoder/ms-marco-MiniLM-L-6-v2`` (~90 MB, CPU-fast).
 Scores are raw logits — higher is more relevant, magnitudes are not
 normalized across queries.
+
+The model is a local HuggingFace download. On deployments with no access to
+huggingface.co, set ``rerank.backend=none`` (Settings → Embeddings & Local
+Models) and retrieval stops after the RRF-fused candidate pool — callers
+check ``is_available()`` before scoring.
 """
 
 from __future__ import annotations
@@ -15,11 +20,18 @@ from __future__ import annotations
 import threading
 from typing import List, Sequence, Tuple
 
+from models import embeddings_factory
 from utilities.customlogger import logger
 
 _lock = threading.Lock()
 _model = None
 _loaded_name = None
+
+
+def is_available() -> bool:
+    """False when the reranker is switched off in settings, so callers can
+    skip stage 2 rather than pay for a model load that will fail."""
+    return embeddings_factory.rerank_available()
 
 
 def _get_model(model_name: str):
@@ -37,8 +49,15 @@ def _get_model(model_name: str):
 
 def score_pairs(query: str, documents: Sequence[str],
                 model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2") -> List[float]:
-    """Return a list of relevance scores, one per document, for the query."""
+    """Return a list of relevance scores, one per document, for the query.
+
+    Returns an empty list when the reranker is disabled, which callers read
+    as "no rerank signal" and leave the candidate order untouched.
+    """
     if not documents:
+        return []
+    if not is_available():
+        logger.debug("Cross-encoder rerank skipped: rerank.backend=none")
         return []
     model = _get_model(model_name)
     pairs = [(query, d or "") for d in documents]

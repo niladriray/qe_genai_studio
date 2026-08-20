@@ -7,7 +7,7 @@ def initialize_chromadb():
     """
     try:
         # Initialize the VectorDBConnector
-        vector_db_connector = VectorDBConnector(db_path="./data/", use_gpt_embeddings=False)
+        vector_db_connector = VectorDBConnector(db_path="./data/")
         vector_db_connector.connect()
         vector_db_connector.delete_collection("delme")
 

@@ -13,7 +13,6 @@ generator = TestCaseGenerator(
     vector_db_path="./data/",
     chunk_size=300,
     chunk_overlap=50,
-    use_gpt_embeddings=False,
 )
 
 # Verify connection (optional debug step)

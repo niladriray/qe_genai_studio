@@ -52,9 +52,9 @@ def _shape_hits(res: Dict[str, Any],
     similarity is (re)computed as real cosine(query, doc) — this is
     necessary because different Chroma collections can use different
     ``hnsw:space`` values (cosine / l2 / ip), so the reported ``distance``
-    is not uniformly ``1 - cosine``. Embeddings produced by MiniLM via
-    ``HuggingFaceEmbeddings`` are unit-normalized, so the dot product is
-    cosine.
+    is not uniformly ``1 - cosine``. Recomputing here also keeps the
+    similarity comparable across embedding backends, whose vectors are not
+    all unit-normalized.
     """
     ids = (res.get("ids") or [[]])[0]
     docs = (res.get("documents") or [[]])[0]
@@ -219,7 +219,10 @@ class HybridRetriever:
             k = max(1, min(k, count))
 
         use_hybrid = bool(self._s("hybrid", True))
-        use_rerank = bool(self._s("rerank", True))
+        # `rerank.backend=none` disables the cross-encoder globally (e.g. a
+        # deployment that can't pull the model from HuggingFace), so the
+        # per-pipeline toggle can only turn it off, never back on.
+        use_rerank = bool(self._s("rerank", True)) and reranker.is_available()
         use_mmr = bool(self._s("mmr", True))
         use_hyde = hyde if hyde is not None else bool(self._s("hyde", False))
 
@@ -259,11 +262,12 @@ class HybridRetriever:
                     "rerank_model", "cross-encoder/ms-marco-MiniLM-L-6-v2"
                 )
                 scores = reranker.score_pairs(question, docs, model_name=model_name)
-                for c, s in zip(candidates, scores):
-                    c["rerank_score"] = float(s)
-                candidates.sort(key=lambda x: x.get("rerank_score", 0.0), reverse=True)
-                rerank_n = int(self._s("rerank_candidates", 30) or 30)
-                candidates = candidates[: max(k, min(rerank_n, len(candidates)))]
+                if scores:
+                    for c, s in zip(candidates, scores):
+                        c["rerank_score"] = float(s)
+                    candidates.sort(key=lambda x: x.get("rerank_score", 0.0), reverse=True)
+                    rerank_n = int(self._s("rerank_candidates", 30) or 30)
+                    candidates = candidates[: max(k, min(rerank_n, len(candidates)))]
             except Exception as e:
                 logger.warning(f"{log_tag} rerank failed, skipping: {e}")
 

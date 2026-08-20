@@ -2,7 +2,12 @@
 
 Each KB lives in its own filesystem root under `chromadb/kb/<kb_id>/{text,image}`
 with two sibling Chroma collections (different embedding dimensions force the
-split: 384-d MiniLM for text, 512-d CLIP for images).
+split: text embeddings for text, 512-d CLIP for images).
+
+The text embedding backend is configurable (`embeddings.backend`); the
+signature of whatever produced a KB's vectors is recorded in
+`embedding_signature.json` next to the store, so a later backend switch is
+reported as a mismatch instead of surfacing as a Chroma dimension error.
 """
 
 from __future__ import annotations
@@ -15,14 +20,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import chromadb
-from langchain_huggingface import HuggingFaceEmbeddings
 
 from configs import kb_registry, settings_store
 from configs.config import Config
+from models import embeddings_factory
 from models.kb import loaders
 from models.kb import summarizer as summarizer_mod
 from models.kb.bm25_index import KBBM25Index
-from models.kb.image_embedder import CLIPImageEmbedder
 from models.kb.parents_store import ParentsStore
 from models.llm_factory import build_llm
 from models.retrieval.hybrid_retriever import (
@@ -39,10 +43,13 @@ def _now() -> str:
 _shape_hits = _shape_hits  # re-export for any external consumers
 
 
+# Signature assumed for KBs ingested before the embedding backend became
+# configurable — back then MiniLM was the only option.
+_LEGACY_SIGNATURE = "huggingface:sentence-transformers/all-MiniLM-L6-v2"
+
+
 class KBService:
     """Per-KB facade over two Chroma collections (text + image)."""
-
-    _text_embedder_singleton: Optional[HuggingFaceEmbeddings] = None
 
     def __init__(self, kb_id: str) -> None:
         kb = kb_registry.get_kb(kb_id)
@@ -69,7 +76,9 @@ class KBService:
             metadata={"hnsw:space": "cosine"},
         )
 
-        self._image_embedder: Optional[CLIPImageEmbedder] = None
+        # Signature of the embedding backend that produced this KB's vectors.
+        self._signature_file = root / "embedding_signature.json"
+        self._check_embedding_signature()
 
         # BM25 index sits next to the text collection. Load the pickle if
         # present; bootstrap from Chroma the first time a query arrives for
@@ -126,17 +135,54 @@ class KBService:
             logger.warning(f"KB[{self.kb_id}] persist upload failed: {e}")
             return None
 
-    @property
-    def text_embedder(self) -> HuggingFaceEmbeddings:
-        cls = type(self)
-        if cls._text_embedder_singleton is None:
-            cls._text_embedder_singleton = HuggingFaceEmbeddings(model_name=Config.HUGGINGFACE_EMBEDDINGS)
-        return cls._text_embedder_singleton
+    # --- embedding backend ------------------------------------------------
 
-    def _img(self) -> CLIPImageEmbedder:
-        if self._image_embedder is None:
-            self._image_embedder = CLIPImageEmbedder()
-        return self._image_embedder
+    def stored_signature(self) -> Optional[str]:
+        """The embedding signature this KB's vectors were built with, or
+        None for an empty KB that hasn't committed to one yet."""
+        try:
+            if self._signature_file.exists():
+                import json
+                return json.loads(self._signature_file.read_text()).get("signature")
+        except Exception:
+            pass
+        if self._text_collection.count() > 0 or self._image_collection.count() > 0:
+            return _LEGACY_SIGNATURE
+        return None
+
+    def _record_signature(self) -> None:
+        try:
+            import json
+            self._signature_file.write_text(json.dumps(
+                {"signature": embeddings_factory.signature(), "recorded_at": _now()},
+                indent=2))
+        except Exception as e:
+            logger.warning(f"KB[{self.kb_id}] could not record embedding signature: {e}")
+
+    def _check_embedding_signature(self) -> None:
+        """Warn loudly when the configured backend differs from the one that
+        built this KB — the vectors are incomparable (and usually a different
+        dimension), so the KB needs a re-ingest."""
+        stored = self.stored_signature()
+        current = embeddings_factory.signature()
+        self.embedding_mismatch: Optional[str] = None
+        if stored and stored != current:
+            self.embedding_mismatch = stored
+            logger.warning(
+                f"KB[{self.kb_id}] was indexed with embeddings '{stored}' but the app "
+                f"is now configured for '{current}'. Retrieval will fail or return "
+                f"nonsense until this KB is re-ingested."
+            )
+
+    @property
+    def text_embedder(self):
+        """Resolved per call; `embeddings_factory` caches per backend/model so
+        this is a dict lookup after the first use."""
+        return embeddings_factory.build_text_embedder()
+
+    def _img(self):
+        """CLIP embedder, or None when image embeddings are switched off."""
+        return embeddings_factory.build_image_embedder()
 
     def ingest_file(self, file_path: str, mime: Optional[str] = None,
                     source_filename: Optional[str] = None,
@@ -179,6 +225,7 @@ class KBService:
         if persisted_path is not None:
             record["persisted_path"] = str(persisted_path)
         record["replaced"] = replaced
+        self._record_signature()
         return record
 
     def _ingest_image(self, file_path: str, base_meta: Dict[str, Any]) -> Dict[str, Any]:
@@ -186,8 +233,14 @@ class KBService:
 
         with Image.open(file_path) as img:
             width, height = img.size
-        vec = self._img().embed_image(file_path)
         caption = Path(base_meta["source_file"]).stem.replace("_", " ").replace("-", " ")
+        embedder = self._img()
+        if embedder is None:
+            # CLIP is switched off (embeddings.image.enabled=False). Index the
+            # filename-derived caption into the text collection so the file is
+            # still findable by name, just not by visual similarity.
+            return self._ingest_image_caption_only(base_meta, caption, width, height)
+        vec = embedder.embed_image(file_path)
         meta = dict(base_meta)
         meta.update({
             "content_type": "image",
@@ -213,6 +266,44 @@ class KBService:
         }
         kb_registry.add_file_record(self.kb_id, record)
         logger.info(f"KB[{self.kb_id}] ingested image {base_meta['source_file']}")
+        return record
+
+    def _ingest_image_caption_only(self, base_meta: Dict[str, Any], caption: str,
+                                   width: int, height: int) -> Dict[str, Any]:
+        """Fallback used when CLIP image embeddings are disabled: store the
+        image's caption as an ordinary text chunk so the file still shows up
+        in the KB and matches filename-ish queries."""
+        chunk_id = f"c:{base_meta['file_id']}:0:0:0"
+        meta = dict(base_meta)
+        meta.update({
+            "content_type": "text",
+            "chunk_id": chunk_id,
+            "caption": caption,
+            "width": int(width),
+            "height": int(height),
+        })
+        doc = f"{base_meta['source_file']} — image: {caption}"
+        self._text_collection.add(
+            embeddings=[self.text_embedder.embed_query(doc)],
+            documents=[doc],
+            metadatas=[meta],
+            ids=[chunk_id],
+        )
+        self._bm25.add([chunk_id], [doc], [meta])
+        record = {
+            "file_id": base_meta["file_id"],
+            "source_file": base_meta["source_file"],
+            "mime_type": base_meta["mime_type"],
+            "content_type": "image",
+            "chunks": 1,
+            "pages": None,
+            "added_at": base_meta["created_at"],
+        }
+        kb_registry.add_file_record(self.kb_id, record)
+        logger.info(
+            f"KB[{self.kb_id}] ingested image {base_meta['source_file']} as caption-only "
+            f"text (embeddings.image.enabled=False — no CLIP vector)"
+        )
         return record
 
     def _ingest_text(self, file_path: str, mime: str, base_meta: Dict[str, Any],
@@ -426,8 +517,13 @@ class KBService:
         count = self._image_collection.count()
         if count == 0 or not question:
             return []
+        embedder = self._img()
+        if embedder is None:
+            # Image embeddings switched off — any stored CLIP vectors stay put
+            # but can't be queried without the model.
+            return []
         k = max(1, min(k, count))
-        emb = self._img().embed_text(question)
+        emb = embedder.embed_text(question)
         where = self._scope_where(source_files)
         kwargs: Dict[str, Any] = {
             "query_embeddings": [emb],

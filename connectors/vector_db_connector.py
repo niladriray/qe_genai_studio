@@ -1,8 +1,6 @@
-from configs.config import Config
 from langchain_chroma import Chroma
-from langchain_openai import OpenAIEmbeddings
-from langchain_huggingface import HuggingFaceEmbeddings
 from connectors.base_connector import BaseConnector
+from models import embeddings_factory
 from utilities.customlogger import logger
 from typing import Optional
 
@@ -12,29 +10,34 @@ class VectorDBConnector(BaseConnector):
     Connector class for handling operations with a vector database.
     """
 
-    def __init__(self, db_path: str = "vector_db", use_gpt_embeddings: bool = True):
+    def __init__(self, db_path: str = "vector_db", use_gpt_embeddings: Optional[bool] = None):
         """
         Initialize the connector with the vector database path and embedding configuration.
         :param db_path: Directory to persist the vector database.
-        :param use_gpt_embeddings: Flag to determine the embedding model to use (GPT or local).
+        :param use_gpt_embeddings: Legacy override for the embedding backend.
+            ``None`` (the default) follows the runtime `embeddings.backend`
+            setting; ``True`` forces OpenAI and ``False`` forces the local
+            HuggingFace model regardless of settings.
         """
         self.db_path: str = db_path
-        self.use_gpt_embeddings: bool = use_gpt_embeddings
-        self.embedding_model = self._initialize_embedding_model()
+        self.use_gpt_embeddings: Optional[bool] = use_gpt_embeddings
         self.vector_db: Optional[Chroma] = None
 
-    def _initialize_embedding_model(self):
-        """
-        Initialize the embedding model based on configuration.
-        :return: An instance of the embedding model.
-        """
+    @property
+    def _forced_backend(self) -> Optional[str]:
+        if self.use_gpt_embeddings is None:
+            return None
+        return "openai" if self.use_gpt_embeddings else "huggingface"
+
+    @property
+    def embedding_model(self):
+        """Resolved on every access so a backend change on the /config page
+        takes effect without a restart. `embeddings_factory` caches the
+        instance per backend/model, so this is a dict lookup after the first
+        call."""
         try:
-            if self.use_gpt_embeddings:
-                logger.debug("Using GPT-based embeddings (OpenAIEmbeddings).")
-                return OpenAIEmbeddings()
-            else:
-                logger.debug("Using local embeddings (HuggingFaceEmbeddings).")
-                return HuggingFaceEmbeddings(model_name=Config.HUGGINGFACE_EMBEDDINGS)
+            return embeddings_factory.build_text_embedder(
+                force_backend=self._forced_backend)
         except Exception as e:
             logger.error(f"Failed to initialize embedding model: {str(e)}")
             raise
