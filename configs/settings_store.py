@@ -156,7 +156,9 @@ _DEFAULTS: Dict[str, Any] = {
         "impact,regression,regress,dependent,dependency,dependencies,integrate,"
         "integration,upstream,downstream,affected,change,changing,refactor",
     "diagrams.vision.model": "gpt-4o",         # model used for PNG/PDF→graph extraction
-    "diagrams.vision.max_nodes": 50,           # cap extracted nodes per image
+    "diagrams.vision.max_nodes": 200,          # cap extracted nodes per image
+    "diagrams.vision.tile_threshold": 1500,    # px; image side > this triggers tiling
+    "diagrams.vision.tile_overlap": 0.15,      # overlap ratio between adjacent tiles
 }
 
 # Keys whose change forces TestCaseGenerator instances to be rebuilt.
